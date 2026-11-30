@@ -14,8 +14,8 @@ name: Release
 # Stable: on a tag v<version>, which has to match Cargo.toml.
 # Nightly: every night, if the app (src, assets, linux, windows, macos, build.rs, Cargo.*)
 # changed since the last release or nightly, as prerelease v<version>-nightly.<date>, named
-# after the version it leads up to (.github/scripts/version.sh), with the commits since then
-# as its notes. Only the newest few nightlies are kept. The app's nightly channel reads those.
+# after the version it leads up to (.github/scripts/version.sh).
+# Release notes are the commits since the release before (.github/scripts/notes.sh). Only the newest few nightlies are kept. The app's nightly channel reads those.
 # Run by hand, it builds the downloads as artifacts, or with "nightly" publishes a nightly.
 on:
   push:
@@ -182,19 +182,14 @@ jobs:
 
       - name: Publish the release
         if: github.ref_type == 'tag'
-        run: gh release create "v$VERSION" out/* --verify-tag --latest --title "Papercrab $VERSION" --generate-notes
+        run: |
+          bash .github/scripts/notes.sh "$VERSION" > notes.md
+          gh release create "v$VERSION" out/* --verify-tag --latest --title "Papercrab $VERSION" --notes-file notes.md
 
       - name: Publish the nightly
         if: needs.prepare.outputs.nightly == 'true'
         run: |
-          prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
-          {
-            echo "Nightly build of \`$(git rev-parse --short HEAD)\`. It can have bugs; the stable channel gets tested releases."
-            echo
-            echo "## Changes${prev:+ since $prev}"
-            echo
-            git log --format='- %s (%h)' ${prev:+"$prev"..}HEAD
-          } > notes.md
+          bash .github/scripts/notes.sh "$VERSION" > notes.md
           gh release create "v$VERSION" out/* --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Papercrab $VERSION" --notes-file notes.md
           # Keep only the newest nightlies, with their tags.
