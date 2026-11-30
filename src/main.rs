@@ -12,6 +12,7 @@ mod import;
 mod pdf;
 mod scanner;
 mod selection;
+mod session;
 mod ui;
 mod update;
 mod zoom;

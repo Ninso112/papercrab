@@ -135,6 +135,10 @@ struct Page {
     texture: Option<egui::TextureHandle>,
 }
 
+/// What the session writer last got: each page's id, image (its address), brightness and
+/// contrast, the selected page, and whether unsaved.
+type SessionKey = (Vec<(u64, usize, i32, i32)>, Option<usize>, bool);
+
 /// A page on its way into a PDF: image, resolution, brightness, contrast.
 type PdfPage = (Arc<image::DynamicImage>, u32, i32, i32);
 
@@ -195,6 +199,22 @@ pub struct ScanApp {
     crop: Option<(u64, Option<[f32; 4]>)>,
     /// Watching the selected scanner's buttons, and whose they are (the device's name).
     button_watch: Option<(String, crate::scanner::buttons::Watch)>,
+    /// Keeps the stack on disk (`session`); none until the offer to restore the last one is
+    /// answered, and none in screenshot mode.
+    session: Option<crate::session::Writer>,
+    session_dir: Option<PathBuf>,
+    /// Reading what the last run left, at the start.
+    session_job: Option<Receiver<Option<crate::session::Stack>>>,
+    /// What the last run left unsaved, offered to be restored.
+    session_offer: Option<crate::session::Stack>,
+    /// The stack as last handed to the session writer: pages (id, image, brightness,
+    /// contrast), the selected page, whether unsaved.
+    session_sent: SessionKey,
+    /// Pages changed since they were last saved as PDF or sent on.
+    unsaved: bool,
+    /// The window asks whether to close with unsaved pages; `closing` once that is answered.
+    close_asked: bool,
+    closing: bool,
     /// How far the preview is zoomed in, and for which page (its id): another page starts
     /// at the whole page again.
     zoom: crate::zoom::View,
@@ -291,6 +311,14 @@ impl ScanApp {
             adjusting: false,
             quick: false,
             crop: None,
+            session: None,
+            session_dir: None,
+            session_job: None,
+            session_offer: None,
+            session_sent: Default::default(),
+            unsaved: false,
+            close_asked: false,
+            closing: false,
             zoom: Default::default(),
             zoom_page: None,
             zoom_texture: None,
@@ -330,10 +358,220 @@ impl ScanApp {
             logo: None,
         };
         app.reload_devices();
+        if app.screenshot_path.is_none() {
+            if let Some(dir) = crate::session::default_dir() {
+                let from = dir.clone();
+                app.session_job = Some(spawn_job(move || crate::session::load(&from)));
+                app.session_dir = Some(dir);
+            }
+        }
         if app.config.check_updates && app.screenshot_path.is_none() {
             app.check_for_update();
         }
         app
+    }
+
+    /// The last run's unsaved pages, read at the start: offered, or the writer starts at once.
+    fn poll_session(&mut self) {
+        let Some(rx) = &self.session_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(stack)) => {
+                self.session_job = None;
+                self.session_offer = Some(stack);
+            }
+            Ok(None) | Err(TryRecvError::Disconnected) => {
+                self.session_job = None;
+                self.start_session();
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn start_session(&mut self) {
+        if let Some(dir) = &self.session_dir {
+            self.session = Some(crate::session::Writer::start(dir.clone()));
+        }
+    }
+
+    /// Takes the last run's pages back, in front of any scanned since.
+    fn restore_session(&mut self) {
+        let Some(stack) = self.session_offer.take() else {
+            return;
+        };
+        self.checkpoint();
+        let first = self.next_page_id;
+        let restored: Vec<Page> = stack
+            .pages
+            .into_iter()
+            .enumerate()
+            .map(|(n, page)| Page {
+                // New ids, so they can't clash with pages scanned meanwhile.
+                id: first + n as u64,
+                image: page.image,
+                ink: page.ink,
+                dpi: page.dpi,
+                brightness: page.brightness,
+                contrast: page.contrast,
+                texture: None,
+            })
+            .collect();
+        self.next_page_id = first + restored.len() as u64;
+        let count = restored.len();
+        self.pages.splice(0..0, restored);
+        self.selected_page = stack.selected.or(Some(0));
+        self.status = tf!("{} page(s) restored.", count);
+        self.start_session();
+    }
+
+    fn discard_session(&mut self) {
+        self.session_offer = None;
+        if let Some(dir) = &self.session_dir {
+            crate::session::clear(dir);
+        }
+        self.start_session();
+    }
+
+    /// Hands the stack to the session writer when it changed. A change to the pages makes
+    /// them unsaved; saving or sending them as PDF clears that (`poll_pdf_job`).
+    fn sync_session(&mut self) {
+        let pages: Vec<(u64, usize, i32, i32)> = self
+            .pages
+            .iter()
+            .map(|p| {
+                (
+                    p.id,
+                    Arc::as_ptr(&p.image) as usize,
+                    p.brightness,
+                    p.contrast,
+                )
+            })
+            .collect();
+        if pages != self.session_sent.0 {
+            self.unsaved = !pages.is_empty();
+        }
+        let Some(writer) = &self.session else {
+            return;
+        };
+        let now = (pages, self.selected_page, self.unsaved);
+        if now == self.session_sent {
+            return;
+        }
+        self.session_sent = now;
+        writer.save(crate::session::Stack {
+            pages: self
+                .pages
+                .iter()
+                .map(|p| crate::session::Page {
+                    id: p.id,
+                    image: p.image.clone(),
+                    ink: p.ink,
+                    dpi: p.dpi,
+                    brightness: p.brightness,
+                    contrast: p.contrast,
+                })
+                .collect(),
+            selected: self.selected_page,
+            unsaved: self.unsaved,
+        });
+    }
+
+    /// Closing the window: with unsaved pages it asks first. The session is written out
+    /// before the app ends.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.unsaved && !self.pages.is_empty() && !self.closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_asked = true;
+            return;
+        }
+        if let Some(writer) = self.session.take() {
+            writer.finish();
+        }
+    }
+
+    /// The offer to restore the last run's pages, above the view.
+    fn restore_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(stack) = &self.session_offer else {
+            return;
+        };
+        let count = stack.pages.len();
+        let mut answer = None;
+        Frame::new()
+            .fill(ACCENT_DARK)
+            .stroke(Stroke::new(1.0, ACCENT))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tf!(
+                            "{} page(s) from last time weren't saved as PDF.",
+                            count
+                        ))
+                        .size(12.0),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(theme::secondary(t("Discard"))).clicked() {
+                            answer = Some(false);
+                        }
+                        if ui.add(theme::primary(t("Restore"))).clicked() {
+                            answer = Some(true);
+                        }
+                    });
+                });
+            });
+        ui.add_space(12.0);
+        match answer {
+            Some(true) => self.restore_session(),
+            Some(false) => self.discard_session(),
+            None => {}
+        }
+    }
+
+    /// Asks whether to close with pages that aren't saved yet.
+    fn close_question_ui(&mut self, ctx: &egui::Context) {
+        if !self.close_asked {
+            return;
+        }
+        let mut answer = None;
+        egui::Modal::new(Id::unique("close-question")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                RichText::new(tf!("{} page(s) aren't saved as PDF yet.", self.pages.len()))
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            wrapped_label(
+                ui,
+                RichText::new(t(
+                    "They are kept, and Papercrab offers them again when you open it next time.",
+                ))
+                .color(MUTED),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary(t("Close"))).clicked() {
+                    answer = Some(true);
+                }
+                if ui.add(theme::secondary(t("Keep working"))).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.close_asked = false;
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.close_asked = false,
+            None => {}
+        }
     }
 
     /// The network scanner settings changed: search again with them.
@@ -1285,6 +1523,7 @@ impl ScanApp {
             Ok(Ok((message, files))) => {
                 self.pdf_job = None;
                 self.status = message;
+                self.unsaved = false;
                 // Title and keywords were this document's; the password stays for the next.
                 self.doc_title.clear();
                 self.doc_keywords.clear();
@@ -1819,6 +2058,9 @@ impl eframe::App for ScanApp {
         self.poll_update();
         self.poll_import();
         self.poll_text_job();
+        self.poll_session();
+        self.sync_session();
+        self.handle_close(&ctx);
         self.poll_scan_button(&ctx);
         self.handle_shortcuts(&ctx);
         // Files dropped on the window join the stack.
@@ -1862,6 +2104,7 @@ impl eframe::App for ScanApp {
                 ui.add_space(20.0);
                 self.header_ui(ui);
                 ui.add_space(12.0);
+                self.restore_banner(ui);
                 if let Some(error) = &self.error {
                     error_banner(ui, error);
                     ui.add_space(12.0);
@@ -1888,6 +2131,7 @@ impl eframe::App for ScanApp {
             });
 
         self.windows_ui(&ctx);
+        self.close_question_ui(&ctx);
         self.handle_screenshot(&ctx);
     }
 }
@@ -3512,14 +3756,18 @@ impl ScanApp {
                     );
                     if restart.clicked() {
                         match update::restart(&dir) {
-                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Ok(()) => {
+                                // The pages are kept and offered again after the restart.
+                                self.closing = true;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close)
+                            }
                             Err(error) => self.error = Some(error),
                         }
                     }
                     if !self.pages.is_empty() {
                         wrapped_label(
                             ui,
-                            RichText::new(t("Scanned pages not saved as PDF are lost on restart."))
+                            RichText::new(t("Scanned pages not saved as PDF are offered again after the restart."))
                                 .size(10.5)
                                 .color(YELLOW),
                         );
