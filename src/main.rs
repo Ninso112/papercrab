@@ -10,6 +10,7 @@ mod config;
 mod error;
 mod image_ops;
 mod import;
+mod notify;
 mod outbox;
 mod pdf;
 mod scanner;

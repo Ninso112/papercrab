@@ -257,6 +257,8 @@ pub struct ScanApp {
     archive_query: String,
     /// Reading existing PDFs into the archive: their path, date and text, and what failed.
     archive_job: Option<Receiver<ArchiveAdded>>,
+    /// Whether the window has the focus; notifications only come when it hasn't.
+    focused: bool,
     /// How many copies the copier and Print make.
     copies: u32,
     /// The printers CUPS knows and its default, read at the start.
@@ -366,6 +368,7 @@ impl ScanApp {
             archive: Default::default(),
             archive_query: String::new(),
             archive_job: None,
+            focused: true,
             copies: 1,
             printers: if crate::outbox::CAN_PRINT && screenshot_path.is_none() {
                 crate::outbox::printers()
@@ -1150,7 +1153,12 @@ impl ScanApp {
                 let _ = handle.thread.join();
                 match outcome {
                     ScanOutcome::Ok { pages, unreadable } => {
+                        let count = pages.len();
                         self.on_scan_finished(kind, pages);
+                        // A one-click scan goes on to the PDF: the notification comes then.
+                        if self.quick.is_none() {
+                            self.notify(t("Scan done"), &tf!("{} page(s) scanned.", count));
+                        }
                         self.after_scan(kind);
                         if !unreadable.is_empty() {
                             self.error = Some(tf!(
@@ -1163,6 +1171,7 @@ impl ScanApp {
                     ScanOutcome::Err(error) => {
                         self.quick = None;
                         if !matches!(error, crate::error::ScanError::Cancelled) {
+                            self.notify(t("Scan failed"), &error.to_string());
                             self.error = Some(error.to_string());
                             self.status = t("Scan failed").into();
                         } else {
@@ -1629,6 +1638,7 @@ impl ScanApp {
                 kept,
             })) => {
                 self.pdf_job = None;
+                self.notify(t("Done"), &message);
                 self.status = message;
                 if !kept.is_empty() {
                     let now = chrono::Utc::now().timestamp();
@@ -1659,6 +1669,7 @@ impl ScanApp {
             Ok(Err(error)) => {
                 self.pdf_job = None;
                 self.clear_after_pdf = false;
+                self.notify(t("PDF failed"), &error);
                 self.error = Some(error);
                 self.status = t("PDF failed").into();
             }
@@ -1712,6 +1723,13 @@ impl ScanApp {
             output.set_extension("pdf");
         }
         self.start_pdf_job(suggested, Delivery::File(output));
+    }
+
+    /// A desktop notification, when the window is in the background and they are wanted.
+    fn notify(&self, title: &str, body: &str) {
+        if self.config.notifications && !self.focused && self.screenshot_path.is_none() {
+            crate::notify::show(title, body);
+        }
     }
 
     fn save_archive(&mut self) {
@@ -2396,6 +2414,7 @@ impl ScanApp {
 impl eframe::App for ScanApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.poll_scan();
         self.poll_loader();
         self.poll_pdf_job();
@@ -3977,6 +3996,15 @@ impl ScanApp {
                             .color(MUTED),
                         );
                         ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut self.config.notifications, t("Notify me when a scan or PDF is done"))
+                            .on_hover_text(t("A desktop notification, only while Papercrab is in the background."))
+                            .changed()
+                        {
+                            if let Err(error) = self.config.save() {
+                                self.error = Some(error.to_string());
+                            }
+                        }
                         if ui
                             .checkbox(&mut self.config.scan_button, t("Start a scan with the button on the scanner"))
                             .changed()

@@ -92,6 +92,9 @@ pub struct Config {
     /// Linux, where SANE's airscan backend finds the same scanners.
     #[serde(default = "default_network_scanners")]
     pub network_scanners: bool,
+    /// Desktop notifications when a scan or PDF is done in the background.
+    #[serde(default = "default_true")]
+    pub notifications: bool,
     /// The printer for Print and Copy; none: the system's default.
     #[serde(default)]
     pub printer: Option<String>,
@@ -169,6 +172,7 @@ impl Default for Config {
             rotate_pages: false,
             name_from_content: false,
             network_scanners: default_network_scanners(),
+            notifications: true,
             printer: None,
             scan_button: false,
             network_addresses: Vec::new(),
