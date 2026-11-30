@@ -425,9 +425,7 @@ pub fn classify_source_value(value: &str) -> SourceKind {
     if v.contains("duplex")
         || v.contains("front+back")
         || v.contains("front and back")
-        || v.contains("double-sided")
         || v.contains("double sided")
-        || v.contains("two-sided")
         || v.contains("two sided")
     {
         return SourceKind::AdfDuplex;
@@ -435,9 +433,7 @@ pub fn classify_source_value(value: &str) -> SourceKind {
     // Flachbett.
     if v.contains("flatbed")
         || v.contains("flat bed")
-        || v.contains("flat-bed")
         || v.contains("platen")
-        || v.contains("scanner glass")
         || v.contains("scanner bed")
         || v.contains("glass")
     {
@@ -445,25 +441,14 @@ pub fn classify_source_value(value: &str) -> SourceKind {
     }
     // Einzug einseitig.
     if v.contains("adf")
-        || v.contains("automatic document feeder")
-        || v.contains("document feeder")
-        || v.contains("feeder")
         || v.contains("feed")
-        || v.contains("adf front")
-        || v.contains("adf back")
         || v.contains("front")
         || v.contains("back")
         || v.contains("simplex")
         || v.contains("single")
-        || v.contains("sheet feeder")
-        || v.contains("paper feeder")
     {
         // "ADF Back" allein: einseitiger Rückseiten-Durchgang; nicht duplex.
         return SourceKind::AdfSimplex;
-    }
-    // Wert "Flatbed" ohne weiteres...
-    if v == "flatbed" || v == "flat bed" {
-        return SourceKind::Flatbed;
     }
     SourceKind::Unknown
 }
@@ -475,11 +460,9 @@ pub fn classify_color_mode(value: &str) -> ColorMode {
     if v.contains("lineart")
         || v.contains("line art")
         || v.contains("bilevel")
-        || v.contains("bi-level")
-        || v.contains("monochrome")
+        || v.contains("bi level")
         || v.contains("mono")
         || v.contains("binary")
-        || v.contains("1-bit")
         || v.contains("1 bit")
         || v.contains("bitonal")
         || v.contains("halftone")
@@ -498,20 +481,11 @@ pub fn classify_color_mode(value: &str) -> ColorMode {
     {
         return ColorMode::Lineart;
     }
-    if v.contains("gray")
-        || v.contains("grey")
-        || v.contains("grayscale")
-        || v.contains("greyscale")
-        || v.contains("mono 8")
-        || v.contains("8-bit gray")
-        || v.contains("8bit gray")
-        || v.contains("graustufen")
-    {
+    if v.contains("gray") || v.contains("grey") || v.contains("graustufen") {
         return ColorMode::Gray;
     }
     if v.contains("color")
         || v.contains("colour")
-        || v.contains("24-bit")
         || v.contains("24 bit")
         || v.contains("rgb")
         || v.contains("farbe")

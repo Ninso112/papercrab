@@ -46,13 +46,6 @@ pub struct DeviceProfile {
     pub extra: Vec<OptionOverride>,
 }
 
-#[cfg(test)]
-impl DeviceProfile {
-    pub fn key(vendor: &str, model: &str) -> String {
-        device_match_key(vendor, model)
-    }
-}
-
 /// Gesamtkonfiguration.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Config {
@@ -232,7 +225,7 @@ mod tests {
             device_vendor: "Brother".into(),
             device_model: "DCP-L2550DN".into(),
             device_backend: "brother4".into(),
-            match_key: DeviceProfile::key("Brother", "DCP-L2550DN"),
+            match_key: device_match_key("Brother", "DCP-L2550DN"),
             source_value: Some("ADF".into()),
             source_option_name: Some("source".into()),
             source_kind: "Einzug einseitig".into(),

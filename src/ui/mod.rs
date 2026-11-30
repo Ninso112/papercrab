@@ -187,7 +187,6 @@ pub struct ScanApp {
     screenshot_path: Option<PathBuf>,
     frame_count: u32,
     screenshot_requested: bool,
-    screenshot_done: Arc<std::sync::atomic::AtomicBool>,
     /// Loaded on the first frame (loading textures while the app is being created hangs).
     logo: Option<egui::TextureHandle>,
 }
@@ -251,7 +250,6 @@ impl ScanApp {
             screenshot_path,
             frame_count: 0,
             screenshot_requested: false,
-            screenshot_done: crate::screenshot_flag(),
             logo: None,
         };
         app.reload_devices();
@@ -395,7 +393,7 @@ impl ScanApp {
                 }
             }
             Err(e) => {
-                self.error = Some(e.user_message());
+                self.error = Some(e.to_string());
                 self.status = t("Scanner search failed", "Scannersuche fehlgeschlagen").into();
                 self.devices.clear();
                 self.selected_device = None;
@@ -469,7 +467,7 @@ impl ScanApp {
             }
             Err(e) => {
                 self.pending_profile = None;
-                self.error = Some(e.user_message());
+                self.error = Some(e.to_string());
                 self.status = t(
                     "Scanner options unreadable",
                     "Scanner-Optionen nicht lesbar",
@@ -728,7 +726,7 @@ impl ScanApp {
                     }
                     ScanOutcome::Err(error) => {
                         if !matches!(error, crate::error::ScanError::Cancelled) {
-                            self.error = Some(error.user_message());
+                            self.error = Some(error.to_string());
                             self.status = t("Scan failed", "Scan fehlgeschlagen").into();
                         } else {
                             self.status = t("Scan cancelled", "Scan abgebrochen").into();
@@ -1186,19 +1184,20 @@ impl ScanApp {
                 self.frame_count >= 120 && (self.loader.is_none() || self.frame_count >= 600);
             if ready && !self.screenshot_requested {
                 self.screenshot_requested = true;
-                let flag = self.screenshot_done.clone();
                 ctx.request_screenshot(move |image| {
-                    let result = crate::save_colorimage_png(&image, &path);
-                    crate::mark(&flag);
-                    if result.is_ok() {
-                        std::process::exit(0);
+                    let [w, h] = image.size.map(|n| n as u32);
+                    let saved = image::save_buffer(
+                        &path,
+                        image.as_raw(),
+                        w,
+                        h,
+                        image::ExtendedColorType::Rgba8,
+                    );
+                    if let Err(error) = &saved {
+                        eprintln!("Could not save screenshot: {error}");
                     }
-                    eprintln!("Could not save screenshot: {result:?}");
-                    std::process::exit(1);
+                    std::process::exit(saved.is_err() as i32);
                 });
-            }
-            if crate::is_marked(&self.screenshot_done) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
         }
@@ -1236,7 +1235,13 @@ impl eframe::App for ScanApp {
             .show(ui, |ui| self.sidebar_ui(ui));
 
         egui::CentralPanel::default()
-            .frame(Frame::NONE)
+            // Room between the sidebar, the window's edge and the content.
+            .frame(Frame::NONE.inner_margin(Margin {
+                left: 22,
+                right: 22,
+                top: 0,
+                bottom: 12,
+            }))
             .show(ui, |ui| {
                 ui.add_space(20.0);
                 self.header_ui(ui);
@@ -2160,7 +2165,8 @@ impl ScanApp {
                         }
                     }));
                     ui.add_space(14.0);
-                    let right_width = (ui.available_width() - 2.0).max(280.0);
+                    // Leaves the scroll bar its room at the right edge.
+                    let right_width = (ui.available_width() - 12.0).max(280.0);
                     ui.allocate_ui_with_layout(Vec2::new(right_width, 0.0), Layout::top_down(Align::Min), |ui| {
                     theme::card().show(ui, |ui| {
                         ui.set_width((right_width - 32.0).max(0.0));

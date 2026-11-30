@@ -43,43 +43,17 @@ pub fn install(ctx: &egui::Context) {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    // Literal paths keep the font bundle self-contained.
-    let entries = [
-        (
-            "NotoSans",
-            &include_bytes!("../../assets/fonts/NotoSans-Regular.ttf")[..],
-        ),
-        (
-            "NotoSansMedium",
-            &include_bytes!("../../assets/fonts/NotoSans-Medium.ttf")[..],
-        ),
-        (
-            "NotoSansSemiBold",
-            &include_bytes!("../../assets/fonts/NotoSans-SemiBold.ttf")[..],
-        ),
-        (
-            "NotoSansBold",
-            &include_bytes!("../../assets/fonts/NotoSans-Bold.ttf")[..],
-        ),
-    ];
-    for (name, data) in entries {
-        fonts.font_data.insert(
-            name.to_owned(),
-            Arc::new(egui::FontData::from_owned(data.to_vec())),
-        );
-    }
-    let proportional = fonts
+    fonts.font_data.insert(
+        "NotoSans".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../assets/fonts/NotoSans-Regular.ttf"
+        ))),
+    );
+    fonts
         .families
         .get_mut(&egui::FontFamily::Proportional)
-        .expect("default proportional family");
-    for name in [
-        "NotoSansBold",
-        "NotoSansSemiBold",
-        "NotoSansMedium",
-        "NotoSans",
-    ] {
-        proportional.insert(0, name.to_owned());
-    }
+        .expect("default proportional family")
+        .insert(0, "NotoSans".to_owned());
     let monospace = fonts
         .families
         .get_mut(&egui::FontFamily::Monospace)

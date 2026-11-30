@@ -16,8 +16,6 @@ mod update;
 mod e2e_tests;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use eframe::egui;
 
@@ -88,36 +86,6 @@ fn parse_screenshot_arg(args: &[String]) -> Option<PathBuf> {
         i += 1;
     }
     None
-}
-
-/// Speichert ein egui-ColorImage als PNG.
-pub fn save_colorimage_png(img: &egui::ColorImage, path: &std::path::Path) -> anyhow::Result<()> {
-    let w = img.size[0] as u32;
-    let h = img.size[1] as u32;
-    let mut buf = Vec::with_capacity((w * h * 4) as usize);
-    for px in &img.pixels {
-        buf.extend_from_slice(&px.to_array());
-    }
-    let buffer = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, buf)
-        .ok_or_else(|| anyhow::anyhow!("invalid screenshot buffer"))?;
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    buffer.save(path)?;
-    Ok(())
-}
-
-/// Atomares Flag für Screenshot-Callback.
-pub fn screenshot_flag() -> Arc<AtomicBool> {
-    Arc::new(AtomicBool::new(false))
-}
-
-pub fn mark(flag: &Arc<AtomicBool>) {
-    flag.store(true, Ordering::SeqCst);
-}
-
-pub fn is_marked(flag: &Arc<AtomicBool>) -> bool {
-    flag.load(Ordering::SeqCst)
 }
 
 /// A command for an external program. On Windows without a console window flashing up, since

@@ -39,13 +39,6 @@ pub enum ScanError {
     Io(#[from] std::io::Error),
 }
 
-impl ScanError {
-    /// Kurztext für die GUI.
-    pub fn user_message(&self) -> String {
-        self.to_string()
-    }
-}
-
 /// Fehler beim PDF-Erstellen.
 #[derive(Debug, Error)]
 pub enum PdfError {
@@ -81,17 +74,15 @@ pub enum ConfigError {
 /// Klassifiziert scanimage-stderr/stdout in einen `ScanError`.
 pub fn classify_scanimage_message(msg: &str) -> ScanError {
     let lower = msg.to_lowercase();
-    if lower.contains("document feeder out of documents")
-        || lower.contains("no documents")
+    if lower.contains("no documents")
         || lower.contains("feeder empty")
         || lower.contains("no paper")
         || lower.contains("out of documents")
-        || lower.contains("no documents in the feeder")
         || lower.contains("adf empty")
     {
         return ScanError::EmptyFeeder;
     }
-    if lower.contains("paper jam") || lower.contains("papierstau") || lower.contains("jam") {
+    if lower.contains("jam") || lower.contains("papierstau") {
         return ScanError::PaperJam;
     }
     if lower.contains("no such device")
