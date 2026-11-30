@@ -1,6 +1,6 @@
 [package]
 name = "papercrab"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A slim desktop app for scanning documents with any SANE scanner on Linux: ADF stacks, duplex, searchable PDFs and Paperless-ngx"
 license = "GPL-3.0-only"
