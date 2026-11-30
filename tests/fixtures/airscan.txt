@@ -1,0 +1,13 @@
+All options specific to device `airscan:w1:EPSON ES-60W':
+
+  Scan Mode:
+    --mode Color|Gray [Color]
+        Selects the scan mode.
+    --resolution 100|150|200|300|600dpi [200]
+    --source Flatbed|ADF|ADF Duplex [Flatbed]
+        Selects the scan source.
+  Geometry:
+    -l 0..215.9mm (in steps of 0.1) [0]
+    -t 0..297mm (in steps of 0.1) [0]
+    -x 0..215.9mm (in steps of 0.1) [215.9]
+    -y 0..297mm (in steps of 0.1) [297]

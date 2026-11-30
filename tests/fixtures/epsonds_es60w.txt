@@ -1,0 +1,17 @@
+All options specific to device `epsonds:libusb:001:003':
+
+  Scan Mode:
+    --mode Color|Gray|Lineart [Color]
+        Selects the scan mode.
+    --resolution 50..600dpi [300]
+        Sets the resolution of the scanned image.
+    --depth 8|16 [8]
+        Number of bits per sample.
+  Geometry:
+    -l 0..215mm (in steps of 0.1) [0]
+    -t 0..297mm (in steps of 0.1) [0]
+    -x 1..215mm (in steps of 0.1) [215]
+    -y 1..297mm (in steps of 0.1) [297]
+  Other options:
+    --brightness -100..100 [0]
+    --contrast -100..100 [0]

@@ -1,0 +1,30 @@
+[package]
+name = "papercrab"
+version = "0.1.0"
+edition = "2021"
+description = "A slim desktop app for scanning documents with any SANE scanner on Linux: ADF stacks, duplex, searchable PDFs and Paperless-ngx"
+license = "GPL-3.0-only"
+repository = "https://github.com/Ninso112/papercrab"
+homepage = "https://github.com/Ninso112/papercrab"
+readme = "README.md"
+keywords = ["scanner", "sane", "pdf", "ocr", "paperless"]
+categories = ["multimedia::images", "gui"]
+exclude = ["/shots", "/checks", "/docs"]
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.37"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm", "tiff"] }
+rfd = "0.16"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+anyhow = "1"
+thiserror = "2"
+directories = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+png = "0.18"
+
+
+[profile.release]
+opt-level = 2

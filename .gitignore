@@ -1,0 +1,6 @@
+# Build output
+/target
+
+# Local screenshots and check artefacts (not part of the project)
+/shots
+/checks

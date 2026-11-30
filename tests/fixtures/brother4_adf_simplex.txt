@@ -1,0 +1,12 @@
+All options specific to device `brother4:bus2;dev4':
+
+  Scan Mode:
+    --mode Lineart|Gray|24bitColor [Gray]
+    --resolution 100|200|300|600|1200|2400dpi [300]
+    --source ADF [ADF]
+        Selects the scan source (ADF only, no flatbed, no duplex).
+  Geometry:
+    -l 0..215.9mm (in steps of 0.1) [0]
+    -t 0..297mm (in steps of 0.1) [0]
+    -x 0..215.9mm (in steps of 0.1) [215.9]
+    -y 0..297mm (in steps of 0.1) [297]

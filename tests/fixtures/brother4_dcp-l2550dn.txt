@@ -1,0 +1,15 @@
+All options specific to device `brother4:bus1;dev3':
+
+  Scan Mode:
+    --mode Lineart|Gray|24bitColor [24bitColor]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --resolution 100|150|200|300|600|1200|2400dpi [200]
+        Sets the resolution of the scanned image.
+    --source Flatbed|ADF [ADF]
+        Selects the scan source (such as a document-feeder).
+  Geometry:
+    -l 0..215.9mm (in steps of 0.1) [0]
+        Top-left x position of scan area.
+    -t 0..297mm (in steps of 0.1) [0]
+    -x 0..215.9mm (in steps of 0.1) [215.9]
+    -y 0..297mm (in steps of 0.1) [297]

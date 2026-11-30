@@ -1,0 +1,2599 @@
+//! egui/eframe Oberfläche. Scanläufe bleiben in eigenen Threads.
+
+mod icons;
+mod theme;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Vec2,
+};
+
+use crate::config::{Config, DeviceProfile};
+use crate::i18n::t;
+use crate::pdf::{self, PdfOptions};
+use crate::scanner::backend::{
+    match_device, CancelToken, Device, DeviceSelector, OptionOverride, ScanEvent, ScanRequest,
+    ScannerBackend,
+};
+use crate::scanner::interleave::interleave;
+use crate::scanner::options::{
+    classify_color_mode, classify_source_value, ColorMode, DeviceOptions, OptionValue, SourceKind,
+};
+use crate::scanner::scan::{make_temp_dir, spawn_scan, ScanHandle, ScanOutcome, ScannedPage};
+use crate::scanner::scanimage::ScanimageBackend;
+
+use icons::Icon;
+use theme::{
+    ACCENT, ACCENT_DARK, BG, BORDER, BORDER_SOFT, CARD, CARD_HIGH, CORAL, CORAL_DARK, FAINT, INPUT,
+    MINT, MINT_DARK, MUTED, TEXT, YELLOW,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DuplexMode {
+    Off,
+    Real,
+    TwoPass,
+}
+
+impl DuplexMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => t("Single-sided", "Einseitig"),
+            Self::Real => t("Device", "Gerät"),
+            Self::TwoPass => t("2 passes", "2 Durchgänge"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingScan {
+    None,
+    Fronts,
+    Backs,
+    MorePage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum View {
+    Scan,
+    Pages,
+    Profiles,
+    Settings,
+}
+
+impl View {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Scan => t("Capture a new stack", "Neuen Stapel erfassen"),
+            Self::Pages => t("Review and arrange pages", "Seiten prüfen und ordnen"),
+            Self::Profiles => t("Scan profiles", "Scan-Profile"),
+            Self::Settings => t("Settings", "Einstellungen"),
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::Scan => t(
+                "Pick a scanner, load the stack and go.",
+                "Scanner wählen, Stapel einlegen und loslegen.",
+            ),
+            Self::Pages => t(
+                "Rotate, delete or reorder by drag & drop.",
+                "Drehen, löschen oder per Drag & Drop neu sortieren.",
+            ),
+            Self::Profiles => t(
+                "Save favourite setups and reuse them.",
+                "Lieblings-Setups speichern und wieder verwenden.",
+            ),
+            Self::Settings => t(
+                "PDF, OCR, Paperless, language and advanced scanner options.",
+                "PDF, OCR, Paperless und erweiterte Scanner-Optionen.",
+            ),
+        }
+    }
+}
+
+/// Ergebnis einer Hintergrundabfrage an SANE (Liste dauert mit Netzwerksuche mehrere Sekunden).
+enum Loaded {
+    Devices(Result<Vec<Device>, crate::error::ScanError>),
+    Options(String, Result<DeviceOptions, crate::error::ScanError>),
+}
+
+fn spawn_job<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(job());
+    });
+    rx
+}
+
+#[derive(Clone)]
+struct Page {
+    id: u64,
+    image: image::DynamicImage,
+    blank: bool,
+    dpi: u32,
+    texture: Option<egui::TextureHandle>,
+}
+
+pub struct ScanApp {
+    backend: Arc<ScanimageBackend>,
+
+    devices: Vec<Device>,
+    selected_device: Option<String>,
+    device_options: Option<DeviceOptions>,
+    loader: Option<Receiver<Loaded>>,
+    /// Profil, das angewendet wird, sobald die Optionen seines Geräts gelesen sind.
+    pending_profile: Option<DeviceProfile>,
+    /// Laufende PDF-/OCR-Erstellung (Ergebnis: Statusmeldung oder Fehler).
+    pdf_job: Option<Receiver<Result<String, String>>>,
+
+    source_value: Option<String>,
+    mode_value: Option<String>,
+    color_mode: ColorMode,
+    resolution: u32,
+    source_kind: SourceKind,
+    duplex: DuplexMode,
+    remove_blank_pages: bool,
+    advanced: Vec<(String, String)>,
+
+    pages: Vec<Page>,
+    selected_page: Option<usize>,
+    next_page_id: u64,
+    /// IDs der Vorderseiten, die auf ihre Rückseiten warten (Duplex in zwei Durchgängen).
+    pending_fronts: Vec<u64>,
+
+    scan: Option<ScanHandle>,
+    pending_scan: PendingScan,
+    cancel: CancelToken,
+    status: String,
+    error: Option<String>,
+    scanning: bool,
+    progress_pages: usize,
+
+    config: Config,
+    profile_name: String,
+    make_default: bool,
+    view: View,
+
+    tool_status: Vec<pdf::ToolStatus>,
+    paperless_dir: Option<PathBuf>,
+    target_dir: Option<PathBuf>,
+    ocr_enabled: bool,
+    ocr_language: String,
+    filename_schema: String,
+
+    temp_root: PathBuf,
+    screenshot_path: Option<PathBuf>,
+    frame_count: u32,
+    screenshot_requested: bool,
+    screenshot_done: Arc<std::sync::atomic::AtomicBool>,
+    /// Loaded on the first frame (loading textures while the app is being created hangs).
+    logo: Option<egui::TextureHandle>,
+}
+
+/// The app icon, built into the binary (shown top left in the sidebar).
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo/hicolor/128x128/apps/papercrab.png");
+
+impl ScanApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let backend = Arc::new(ScanimageBackend::new());
+        let (config, config_error) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(e) => (Config::default(), Some(e.to_string())),
+        };
+        crate::i18n::set_language(&config.language);
+        let tool_status = pdf::check_tools();
+        let temp_root = make_temp_dir().unwrap_or_else(|_| std::env::temp_dir().join("papercrab"));
+
+        let mut app = Self {
+            backend,
+            devices: Vec::new(),
+            selected_device: None,
+            device_options: None,
+            loader: None,
+            pending_profile: config.default_profile().cloned(),
+            pdf_job: None,
+            source_value: None,
+            mode_value: None,
+            color_mode: ColorMode::Gray,
+            resolution: 300,
+            source_kind: SourceKind::Flatbed,
+            duplex: DuplexMode::Off,
+            remove_blank_pages: config.remove_blank_pages,
+            advanced: Vec::new(),
+            pages: Vec::new(),
+            selected_page: None,
+            next_page_id: 1,
+            pending_fronts: Vec::new(),
+            scan: None,
+            pending_scan: PendingScan::None,
+            cancel: CancelToken::new(),
+            status: t("Ready", "Bereit").into(),
+            error: config_error,
+            scanning: false,
+            progress_pages: 0,
+            profile_name: String::new(),
+            make_default: false,
+            view: View::Scan,
+            tool_status,
+            paperless_dir: config.paperless_consume_dir.clone(),
+            target_dir: config.target_dir.clone(),
+            ocr_enabled: config.ocr_enabled,
+            ocr_language: config.ocr_language.clone(),
+            filename_schema: config.filename_schema.clone(),
+            temp_root,
+            config,
+            screenshot_path,
+            frame_count: 0,
+            screenshot_requested: false,
+            screenshot_done: crate::screenshot_flag(),
+            logo: None,
+        };
+        app.reload_devices();
+        app
+    }
+
+    fn reload_devices(&mut self) {
+        if self.scanning {
+            return;
+        }
+        let backend = self.backend.clone();
+        self.loader = Some(spawn_job(move || Loaded::Devices(backend.list_devices())));
+        self.status = t("Searching for scanners…", "Suche Scanner…").into();
+    }
+
+    fn poll_loader(&mut self) {
+        let Some(rx) = &self.loader else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Loaded::Devices(result)) => {
+                self.loader = None;
+                self.on_devices_loaded(result);
+            }
+            Ok(Loaded::Options(name, result)) => {
+                self.loader = None;
+                // Inzwischen ein anderes Gerät gewählt? Dann ist das Ergebnis veraltet.
+                if self.selected_device.as_deref() == Some(name.as_str()) {
+                    self.on_options_loaded(result);
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.loader = None,
+        }
+    }
+
+    fn on_devices_loaded(&mut self, result: Result<Vec<Device>, crate::error::ScanError>) {
+        let previous_key = self.current_device().map(Device::match_key);
+        match result {
+            Ok(devices) => {
+                self.devices = devices;
+                let profile_device = self.pending_profile.as_ref().and_then(|profile| {
+                    match_device(
+                        &self.devices,
+                        &DeviceSelector {
+                            match_key: Some(profile.match_key.clone()),
+                            backend: Some(profile.device_backend.clone()),
+                            name: None,
+                        },
+                    )
+                });
+                self.selected_device = previous_key
+                    .as_ref()
+                    .and_then(|key| self.devices.iter().find(|d| &d.match_key() == key))
+                    .or(profile_device)
+                    .or_else(|| self.devices.first())
+                    .map(|d| d.name.clone());
+                if self.devices.is_empty() {
+                    self.status = t(
+                        "No scanner found. Switch the device on and search again.",
+                        "Kein Scanner gefunden. Gerät einschalten und erneut suchen.",
+                    )
+                    .into();
+                    self.device_options = None;
+                } else {
+                    self.status = tf!(
+                        "{} scanner(s) found.",
+                        "{} Scanner gefunden.",
+                        self.devices.len()
+                    );
+                    self.refresh_options();
+                }
+            }
+            Err(e) => {
+                self.error = Some(e.user_message());
+                self.status = t("Scanner search failed", "Scannersuche fehlgeschlagen").into();
+                self.devices.clear();
+                self.selected_device = None;
+                self.device_options = None;
+            }
+        }
+    }
+
+    fn current_device(&self) -> Option<&Device> {
+        self.selected_device
+            .as_ref()
+            .and_then(|name| self.devices.iter().find(|d| &d.name == name))
+    }
+
+    fn refresh_options(&mut self) {
+        let Some(device) = self.current_device().cloned() else {
+            self.device_options = None;
+            return;
+        };
+        // Optionen des alten Geräts sofort verwerfen, damit kein Scan mit fremden Werten startet.
+        self.device_options = None;
+        let backend = self.backend.clone();
+        self.loader = Some(spawn_job(move || {
+            let result = backend.query_options(&device);
+            Loaded::Options(device.name, result)
+        }));
+        self.status = t(
+            "Reading scanner options…",
+            "Scanner-Optionen werden gelesen…",
+        )
+        .into();
+    }
+
+    fn on_options_loaded(&mut self, result: Result<DeviceOptions, crate::error::ScanError>) {
+        match result {
+            Ok(options) => {
+                self.status = t("Ready", "Bereit").into();
+                let preferred = if options.has_duplex_source() {
+                    SourceKind::AdfDuplex
+                } else if options.has_adf() {
+                    SourceKind::AdfSimplex
+                } else {
+                    SourceKind::Flatbed
+                };
+                self.source_kind = preferred;
+                self.source_value = options
+                    .source_value_for(preferred)
+                    .or_else(|| options.source_values().first().cloned());
+                self.color_mode = prefer_color(options.color_modes());
+                self.mode_value = options
+                    .mode_value_for(self.color_mode)
+                    .or_else(|| first_mode(&options));
+                self.resolution = nearest_res(options.resolutions(), 300)
+                    .or_else(|| options.current_resolution())
+                    .unwrap_or(300);
+                self.duplex = if preferred == SourceKind::AdfDuplex {
+                    DuplexMode::Real
+                } else {
+                    DuplexMode::Off
+                };
+                self.advanced.clear();
+                self.device_options = Some(options);
+                // Profil (Standardprofil beim Start oder gerade gewählt) für genau dieses Gerät?
+                if let Some(profile) = self.pending_profile.take() {
+                    if self.current_device().map(Device::match_key).as_deref()
+                        == Some(profile.match_key.as_str())
+                    {
+                        self.apply_profile_values(&profile);
+                    }
+                }
+            }
+            Err(e) => {
+                self.pending_profile = None;
+                self.error = Some(e.user_message());
+                self.status = t(
+                    "Scanner options unreadable",
+                    "Scanner-Optionen nicht lesbar",
+                )
+                .into();
+            }
+        }
+    }
+
+    /// Wählt das Gerät des Profils und übernimmt dessen Werte, sobald die Optionen gelesen sind.
+    fn apply_profile(&mut self, profile: &DeviceProfile) {
+        let selector = DeviceSelector {
+            match_key: Some(profile.match_key.clone()),
+            backend: Some(profile.device_backend.clone()),
+            name: None,
+        };
+        match match_device(&self.devices, &selector).cloned() {
+            Some(device) => {
+                self.selected_device = Some(device.name.clone());
+                self.pending_profile = Some(profile.clone());
+                self.refresh_options();
+            }
+            None => {
+                self.error = Some(tf!(
+                    "Device of profile “{}” is not connected – values applied to the current device.",
+                    "Gerät von Profil „{}“ nicht angeschlossen – Werte auf das aktuelle Gerät übernommen.",
+                    profile.name
+                ));
+                self.apply_profile_values(profile);
+            }
+        }
+    }
+
+    fn apply_profile_values(&mut self, profile: &DeviceProfile) {
+        if let Some(value) = &profile.source_value {
+            self.source_value = Some(value.clone());
+            self.source_kind = classify_source_value(value);
+        } else {
+            self.source_kind =
+                source_kind_from_label(&profile.source_kind).unwrap_or(self.source_kind);
+            self.source_value = self
+                .device_options
+                .as_ref()
+                .and_then(|o| o.source_value_for(self.source_kind))
+                .or_else(|| self.source_value.clone());
+        }
+        if let Some(value) = &profile.mode_value {
+            self.mode_value = Some(value.clone());
+            self.color_mode = classify_color_mode(value);
+        } else {
+            self.color_mode = color_mode_from_label(&profile.color_mode).unwrap_or(self.color_mode);
+            self.mode_value = self
+                .device_options
+                .as_ref()
+                .and_then(|o| o.mode_value_for(self.color_mode))
+                .or_else(|| self.mode_value.clone());
+        }
+        if let Some(resolution) = profile.resolution {
+            self.resolution = resolution;
+        }
+        self.duplex = match self.source_kind {
+            SourceKind::AdfDuplex => DuplexMode::Real,
+            SourceKind::AdfSimplex | SourceKind::Flatbed | SourceKind::Unknown => DuplexMode::Off,
+        };
+        self.advanced = profile
+            .extra
+            .iter()
+            .map(|o| (o.name.clone(), o.value.clone()))
+            .collect();
+        self.profile_name = profile.name.clone();
+        self.make_default = self.config.default_profile.as_deref() == Some(profile.name.as_str());
+        self.status = tf!("Profile “{}” loaded.", "Profil „{}“ geladen.", profile.name);
+    }
+
+    fn source_option_name(&self) -> Option<String> {
+        self.device_options
+            .as_ref()
+            .and_then(|o| o.source_option().map(|x| x.name.clone()))
+    }
+
+    fn mode_option_name(&self) -> Option<String> {
+        self.device_options
+            .as_ref()
+            .and_then(|o| o.mode_option().map(|x| x.name.clone()))
+    }
+
+    fn resolution_option_name(&self) -> Option<String> {
+        self.device_options
+            .as_ref()
+            .and_then(|o| o.resolution_option().map(|x| x.name.clone()))
+    }
+
+    fn set_source_kind(&mut self, kind: SourceKind) {
+        self.source_kind = kind;
+        self.source_value = self
+            .device_options
+            .as_ref()
+            .and_then(|o| o.source_value_for(kind))
+            .or_else(|| self.source_value.clone());
+        self.duplex = match kind {
+            SourceKind::AdfDuplex => DuplexMode::Real,
+            SourceKind::Flatbed => DuplexMode::Off,
+            SourceKind::AdfSimplex if self.duplex == DuplexMode::Real => DuplexMode::Off,
+            _ => self.duplex,
+        };
+    }
+
+    fn set_duplex(&mut self, mode: DuplexMode) {
+        self.duplex = mode;
+        match mode {
+            DuplexMode::Real => self.set_source_kind(SourceKind::AdfDuplex),
+            DuplexMode::TwoPass => self.set_source_kind(SourceKind::AdfSimplex),
+            DuplexMode::Off => {
+                if self.source_kind == SourceKind::AdfDuplex {
+                    if let Some(value) = self
+                        .device_options
+                        .as_ref()
+                        .and_then(|o| o.source_value_for(SourceKind::AdfSimplex))
+                    {
+                        self.source_kind = SourceKind::AdfSimplex;
+                        self.source_value = Some(value);
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_request(&self, kind: PendingScan) -> Option<ScanRequest> {
+        let device = self.current_device()?.clone();
+        let output_dir = self
+            .temp_root
+            .join(format!("scan-{}", chrono::Utc::now().timestamp_millis()));
+        let _ = std::fs::create_dir_all(&output_dir);
+
+        let source_value =
+            if matches!(kind, PendingScan::Backs) || self.duplex == DuplexMode::TwoPass {
+                self.device_options
+                    .as_ref()
+                    .and_then(|o| o.source_value_for(SourceKind::AdfSimplex))
+                    .or_else(|| self.source_value.clone())
+            } else if self.duplex == DuplexMode::Real {
+                self.device_options
+                    .as_ref()
+                    .and_then(|o| o.source_value_for(SourceKind::AdfDuplex))
+                    .or_else(|| self.source_value.clone())
+            } else {
+                self.source_value.clone()
+            };
+        let source_kind = source_value
+            .as_deref()
+            .map(classify_source_value)
+            .unwrap_or(self.source_kind);
+        let batch = matches!(source_kind, SourceKind::AdfSimplex | SourceKind::AdfDuplex);
+        let core_names = [
+            self.source_option_name(),
+            self.mode_option_name(),
+            self.resolution_option_name(),
+        ];
+        let extra = self
+            .advanced
+            .iter()
+            .filter(|(name, _)| {
+                !name.trim().is_empty()
+                    && !core_names
+                        .iter()
+                        .flatten()
+                        .any(|core| core.eq_ignore_ascii_case(name.trim()))
+            })
+            .map(|(name, value)| OptionOverride {
+                name: name.trim().to_string(),
+                value: value.clone(),
+            })
+            .collect();
+
+        Some(ScanRequest {
+            device,
+            source_value,
+            source_option_name: self.source_option_name(),
+            mode_value: self.mode_value.clone(),
+            mode_option_name: self.mode_option_name(),
+            resolution: Some(self.resolution),
+            resolution_option_name: self.resolution_option_name(),
+            extra,
+            output_dir,
+            batch,
+        })
+    }
+
+    fn start_scan(&mut self, kind: PendingScan) {
+        if self.scanning {
+            return;
+        }
+        if self.loader.is_some() {
+            self.error = Some(
+                t(
+                    "Please wait a moment: the scanner is still being queried.",
+                    "Bitte kurz warten: Der Scanner wird noch abgefragt.",
+                )
+                .into(),
+            );
+            return;
+        }
+        self.error = None;
+        self.pending_scan = kind;
+        let Some(request) = self.build_request(kind) else {
+            self.error = Some(t("No scanner selected.", "Kein Scanner ausgewählt.").into());
+            return;
+        };
+        self.cancel = CancelToken::new();
+        let handle = spawn_scan(self.backend.clone(), request, self.cancel.clone());
+        self.scan = Some(handle);
+        self.scanning = true;
+        self.progress_pages = 0;
+        self.status = match kind {
+            PendingScan::Fronts | PendingScan::None => {
+                t("Opening scanner…", "Scanner wird geöffnet…").into()
+            }
+            PendingScan::Backs => t("Scanning back sides…", "Rückseiten werden gescannt…").into(),
+            PendingScan::MorePage => {
+                t("Scanning another page…", "Weitere Seite wird gescannt…").into()
+            }
+        };
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(handle) = &self.scan {
+            handle.cancel.cancel();
+        }
+        self.status = t("Cancelling scan…", "Scan wird abgebrochen…").into();
+    }
+
+    fn poll_scan(&mut self) {
+        let Some(handle) = self.scan.take() else {
+            return;
+        };
+        while let Ok(event) = handle.events.try_recv() {
+            self.handle_event(event);
+        }
+        match handle.result.try_recv() {
+            Ok(outcome) => {
+                self.scanning = false;
+                let kind = self.pending_scan;
+                self.pending_scan = PendingScan::None;
+                let _ = handle.thread.join();
+                match outcome {
+                    ScanOutcome::Ok { pages, unreadable } => {
+                        self.on_scan_finished(kind, pages);
+                        if !unreadable.is_empty() {
+                            self.error = Some(tf!(
+                                "{} page(s) could not be read: {}",
+                                "{} Seite(n) konnten nicht gelesen werden: {}",
+                                unreadable.len(),
+                                unreadable.join("; ")
+                            ));
+                        }
+                    }
+                    ScanOutcome::Err(error) => {
+                        if !matches!(error, crate::error::ScanError::Cancelled) {
+                            self.error = Some(error.user_message());
+                            self.status = t("Scan failed", "Scan fehlgeschlagen").into();
+                        } else {
+                            self.status = t("Scan cancelled", "Scan abgebrochen").into();
+                        }
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => self.scan = Some(handle),
+            Err(TryRecvError::Disconnected) => {
+                self.scanning = false;
+                self.error = Some(
+                    t(
+                        "The scan thread ended unexpectedly.",
+                        "Der Scan-Thread hat unerwartet geendet.",
+                    )
+                    .into(),
+                );
+                self.status = t("Scan failed", "Scan fehlgeschlagen").into();
+            }
+        }
+    }
+
+    fn handle_event(&mut self, event: ScanEvent) {
+        match event {
+            ScanEvent::Progress(text) => self.status = text,
+            ScanEvent::Page { index, .. } => {
+                self.progress_pages = index + 1;
+                self.status = tf!("Page {} scanned…", "Seite {} gescannt…", index + 1);
+            }
+        }
+    }
+
+    fn on_scan_finished(&mut self, kind: PendingScan, scanned: Vec<ScannedPage>) {
+        // Leerseiten bleiben hier drin (nur markiert): Beim Verzahnen müssen Vorder- und
+        // Rückseiten paarweise passen. Gefiltert wird erst beim PDF-Erstellen.
+        let mut new_pages: Vec<Page> = scanned
+            .into_iter()
+            .map(|page| {
+                let id = self.next_page_id;
+                self.next_page_id += 1;
+                Page {
+                    id,
+                    image: page.image,
+                    blank: page.blank,
+                    dpi: page.dpi,
+                    texture: None,
+                }
+            })
+            .collect();
+        if new_pages.is_empty() {
+            self.error = Some(
+                t(
+                    "No readable pages were produced.",
+                    "Es wurden keine lesbaren Seiten erzeugt.",
+                )
+                .into(),
+            );
+            self.status = t("No pages", "Keine Seiten").into();
+            return;
+        }
+        match kind {
+            PendingScan::Backs => {
+                // Vorderseiten so nehmen, wie sie jetzt im Stapel liegen (evtl. gedreht/gelöscht);
+                // ältere Seiten davor bleiben erhalten.
+                let front_ids = std::mem::take(&mut self.pending_fronts);
+                let (fronts, mut rest): (Vec<Page>, Vec<Page>) = std::mem::take(&mut self.pages)
+                    .into_iter()
+                    .partition(|page| front_ids.contains(&page.id));
+                let front_count = fronts.len();
+                let back_count = new_pages.len();
+                let first = rest.len();
+                rest.extend(interleave(&fronts, &new_pages));
+                self.pages = rest;
+                self.selected_page = Some(first);
+                self.status = if front_count == back_count {
+                    tf!(
+                        "Duplex interleaved: {} pages.",
+                        "Duplex verzahnt: {} Seiten.",
+                        self.pages.len()
+                    )
+                } else {
+                    tf!(
+                        "Duplex interleaved: {} pages. Note: {} fronts and {} backs.",
+                        "Duplex verzahnt: {} Seiten. Achtung: {} Vorder- und {} Rückseiten.",
+                        self.pages.len(),
+                        front_count,
+                        back_count
+                    )
+                };
+            }
+            PendingScan::Fronts => {
+                if self.duplex == DuplexMode::TwoPass {
+                    self.pending_fronts = new_pages.iter().map(|page| page.id).collect();
+                    self.selected_page = Some(self.pages.len());
+                    self.pages.append(&mut new_pages);
+                    self.status = t(
+                        "Fronts done. Flip the stack and scan the back sides.",
+                        "Vorderseiten fertig. Stapel umdrehen und Rückseiten scannen.",
+                    )
+                    .into();
+                } else {
+                    self.pages.append(&mut new_pages);
+                    self.selected_page.get_or_insert(0);
+                    self.status = tf!(
+                        "{} page(s) in the stack.",
+                        "{} Seite(n) im Stapel.",
+                        self.pages.len()
+                    );
+                }
+            }
+            PendingScan::MorePage | PendingScan::None => {
+                self.pages.append(&mut new_pages);
+                self.selected_page.get_or_insert(0);
+                self.status = tf!(
+                    "{} page(s) in the stack.",
+                    "{} Seite(n) im Stapel.",
+                    self.pages.len()
+                );
+            }
+        }
+    }
+
+    fn rotate_selected(&mut self, clockwise: bool) {
+        if let Some(index) = self.selected_page {
+            if let Some(page) = self.pages.get_mut(index) {
+                page.image = if clockwise {
+                    page.image.rotate90()
+                } else {
+                    page.image.rotate270()
+                };
+                page.texture = None;
+            }
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        if let Some(index) = self.selected_page {
+            if index < self.pages.len() {
+                self.pages.remove(index);
+                self.selected_page = if self.pages.is_empty() {
+                    None
+                } else {
+                    Some(index.min(self.pages.len() - 1))
+                };
+            }
+        }
+    }
+
+    fn move_page(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.pages.len() {
+            return;
+        }
+        let page = self.pages.remove(from);
+        let to = to.min(self.pages.len());
+        self.pages.insert(to, page);
+        self.selected_page = Some(to);
+    }
+
+    fn page_texture(&mut self, ctx: &egui::Context, index: usize) -> Option<egui::TextureHandle> {
+        let page = self.pages.get_mut(index)?;
+        if page.texture.is_none() {
+            let color = dynimage_to_colorimage(&page.image);
+            page.texture = Some(ctx.load_texture(
+                format!("scan-page-{}", page.id),
+                color,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        page.texture.clone()
+    }
+
+    /// Seiten fürs PDF (ohne Leerseiten, falls gewünscht), als Kopie für den Hintergrund-Thread.
+    fn pdf_source_pages(&self) -> Result<Vec<(image::DynamicImage, u32)>, String> {
+        if self.pages.is_empty() {
+            return Err(t(
+                "Scan at least one page first.",
+                "Zuerst mindestens eine Seite scannen.",
+            )
+            .into());
+        }
+        let pages: Vec<_> = self
+            .pages
+            .iter()
+            .filter(|page| !(self.remove_blank_pages && page.blank))
+            .map(|page| (page.image.clone(), page.dpi))
+            .collect();
+        if pages.is_empty() {
+            return Err(t(
+                "No pages left after the blank-page filter.",
+                "Nach dem Leerseiten-Filter sind keine Seiten übrig.",
+            )
+            .into());
+        }
+        Ok(pages)
+    }
+
+    /// Erstellt das PDF im Hintergrund; `deliver` legt es am Ziel ab und liefert die Statusmeldung.
+    fn start_pdf_job(
+        &mut self,
+        output_name: String,
+        deliver: impl FnOnce(&std::path::Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let pages = match self.pdf_source_pages() {
+            Ok(pages) => pages,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        let options = self.pdf_options();
+        let job_dir = self
+            .temp_root
+            .join(format!("pdf-{}", chrono::Utc::now().timestamp_millis()));
+        self.status = if options.ocr_enabled {
+            t(
+                "Creating PDF, running text recognition…",
+                "PDF wird erstellt, Texterkennung läuft…",
+            )
+            .into()
+        } else {
+            t("Creating PDF…", "PDF wird erstellt…").into()
+        };
+        self.pdf_job = Some(spawn_job(move || {
+            let result = (|| {
+                std::fs::create_dir_all(&job_dir).map_err(|e| e.to_string())?;
+                let mut files = Vec::with_capacity(pages.len());
+                for (index, (image, dpi)) in pages.iter().enumerate() {
+                    let stem = job_dir.join(format!("page_{index:04}"));
+                    files.push(
+                        pdf::write_page_image(image, *dpi, &stem).map_err(|e| e.to_string())?,
+                    );
+                }
+                let pdf_path = job_dir.join(&output_name);
+                pdf::create_pdf(&files, &pdf_path, &options).map_err(|e| e.to_string())?;
+                deliver(&pdf_path)
+            })();
+            let _ = std::fs::remove_dir_all(&job_dir);
+            result
+        }));
+    }
+
+    fn poll_pdf_job(&mut self) {
+        let Some(rx) = &self.pdf_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.pdf_job = None;
+                self.status = message;
+            }
+            Ok(Err(error)) => {
+                self.pdf_job = None;
+                self.error = Some(error);
+                self.status = t("PDF failed", "PDF fehlgeschlagen").into();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.pdf_job = None;
+                self.error = Some(
+                    t(
+                        "PDF creation ended unexpectedly.",
+                        "PDF-Erstellung unerwartet beendet.",
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+
+    fn pdf_options(&self) -> PdfOptions {
+        PdfOptions {
+            ocr_enabled: self.ocr_enabled,
+            ocr_language: self.ocr_language.clone(),
+            title: None,
+        }
+    }
+
+    fn save_pdf_dialog(&mut self) {
+        self.error = None;
+        if self.pdf_job.is_some() {
+            return;
+        }
+        if let Err(error) = self.pdf_source_pages().map(|_| ()) {
+            self.error = Some(error);
+            return;
+        }
+        let suggested = self.config.filename_for_now();
+        let dir = self
+            .target_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let Some(mut output) = rfd::FileDialog::new()
+            .set_title(t("Save PDF", "PDF speichern"))
+            .set_directory(&dir)
+            .set_file_name(&suggested)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+        if output.extension().is_none() {
+            output.set_extension("pdf");
+        }
+        self.start_pdf_job(suggested, move |pdf_path| {
+            std::fs::copy(pdf_path, &output).map_err(|e| format!("{}: {e}", output.display()))?;
+            Ok(tf!(
+                "PDF saved: {}",
+                "PDF gespeichert: {}",
+                output.display()
+            ))
+        });
+    }
+
+    fn send_to_paperless(&mut self) {
+        self.error = None;
+        if self.pdf_job.is_some() {
+            return;
+        }
+        let Some(consume) = self.paperless_dir.clone() else {
+            self.error = Some(
+                t(
+                    "No Paperless consume folder set.",
+                    "Kein Paperless-Consume-Ordner eingestellt.",
+                )
+                .into(),
+            );
+            return;
+        };
+        let suggested = self.config.filename_for_now();
+        self.start_pdf_job(suggested, move |pdf_path| {
+            let destination =
+                pdf::send_to_paperless(pdf_path, &consume).map_err(|e| e.to_string())?;
+            Ok(tf!(
+                "Sent to Paperless: {}",
+                "An Paperless gesendet: {}",
+                destination.display()
+            ))
+        });
+    }
+
+    fn sync_config(&mut self) {
+        self.config.target_dir = self.target_dir.clone();
+        self.config.paperless_consume_dir = self.paperless_dir.clone();
+        self.config.ocr_enabled = self.ocr_enabled;
+        self.config.ocr_language = self.ocr_language.clone();
+        self.config.filename_schema = self.filename_schema.clone();
+        self.config.remove_blank_pages = self.remove_blank_pages;
+    }
+
+    fn save_settings(&mut self) {
+        self.sync_config();
+        match self.config.save() {
+            Ok(()) => self.status = t("Settings saved.", "Einstellungen gespeichert.").into(),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn save_profile(&mut self) {
+        let Some(device) = self.current_device().cloned() else {
+            self.error = Some(
+                t(
+                    "No scanner selected for a profile.",
+                    "Kein Scanner für ein Profil ausgewählt.",
+                )
+                .into(),
+            );
+            return;
+        };
+        let name = if self.profile_name.trim().is_empty() {
+            format!(
+                "{} {} – {} – {} dpi {}",
+                device.vendor,
+                device.model,
+                self.source_kind.label(),
+                self.resolution,
+                self.color_mode.label()
+            )
+            .trim()
+            .to_string()
+        } else {
+            self.profile_name.trim().to_string()
+        };
+        let profile = DeviceProfile {
+            name: name.clone(),
+            device_vendor: device.vendor.clone(),
+            device_model: device.model.clone(),
+            device_backend: device.backend.clone(),
+            match_key: device.match_key(),
+            source_value: self.source_value.clone(),
+            source_option_name: self.source_option_name(),
+            source_kind: self.source_kind.label_de().to_string(),
+            mode_value: self.mode_value.clone(),
+            mode_option_name: self.mode_option_name(),
+            color_mode: self.color_mode.label_de().to_string(),
+            resolution: Some(self.resolution),
+            resolution_option_name: self.resolution_option_name(),
+            extra: self
+                .advanced
+                .iter()
+                .filter(|(name, _)| !name.trim().is_empty())
+                .map(|(name, value)| OptionOverride {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
+        };
+        self.config.upsert_profile(profile);
+        if self.make_default {
+            self.config.default_profile = Some(name.clone());
+        }
+        self.sync_config();
+        match self.config.save() {
+            Ok(()) => {
+                self.profile_name = name.clone();
+                self.status = tf!("Profile “{}” saved.", "Profil „{}“ gespeichert.", name);
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn delete_profile(&mut self) {
+        let name = self.profile_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.config.profiles.retain(|profile| profile.name != name);
+        if self.config.default_profile.as_deref() == Some(name.as_str()) {
+            self.config.default_profile = None;
+        }
+        self.profile_name.clear();
+        self.make_default = false;
+        match self.config.save() {
+            Ok(()) => self.status = t("Profile deleted.", "Profil gelöscht.").into(),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn override_value(&self, name: &str) -> Option<String> {
+        self.advanced
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    }
+
+    fn set_override(&mut self, name: &str, value: String) {
+        if let Some((_, current)) = self
+            .advanced
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
+            *current = value;
+        } else {
+            self.advanced.push((name.to_string(), value));
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        self.frame_count = self.frame_count.saturating_add(1);
+        if let Some(path) = self.screenshot_path.clone() {
+            // Nach ~120 Bildern; läuft die Scannersuche noch, etwas länger warten (höchstens 600).
+            let ready =
+                self.frame_count >= 120 && (self.loader.is_none() || self.frame_count >= 600);
+            if ready && !self.screenshot_requested {
+                self.screenshot_requested = true;
+                let flag = self.screenshot_done.clone();
+                ctx.request_screenshot(move |image| {
+                    let result = crate::save_colorimage_png(&image, &path);
+                    crate::mark(&flag);
+                    if result.is_ok() {
+                        std::process::exit(0);
+                    }
+                    eprintln!("Could not save screenshot: {result:?}");
+                    std::process::exit(1);
+                });
+            }
+            if crate::is_marked(&self.screenshot_done) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.scanning || self.loader.is_some() || self.pdf_job.is_some()
+    }
+}
+
+impl eframe::App for ScanApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_scan();
+        self.poll_loader();
+        self.poll_pdf_job();
+        if self.busy() {
+            // Hintergrundarbeit läuft: regelmäßig nachsehen, sonst nur bei Eingaben neu zeichnen.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        paint_background(ui);
+
+        egui::Panel::left("navigation")
+            .default_size(232.0)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ui, |ui| self.sidebar_ui(ui));
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ui, |ui| {
+                ui.add_space(20.0);
+                self.header_ui(ui);
+                ui.add_space(12.0);
+                if let Some(error) = &self.error {
+                    error_banner(ui, error);
+                    ui.add_space(12.0);
+                }
+
+                let footer_height = 70.0;
+                let body_height = (ui.available_height() - footer_height - 10.0).max(220.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), body_height),
+                    Layout::top_down(Align::Min),
+                    |ui| match self.view {
+                        View::Scan => self.scan_view(ui, body_height),
+                        View::Pages => self.pages_view(ui, body_height),
+                        View::Profiles => self.profiles_view(ui, body_height),
+                        View::Settings => self.settings_view(ui, body_height),
+                    },
+                );
+                ui.add_space(10.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), footer_height - 10.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| self.footer_ui(ui),
+                );
+            });
+
+        self.handle_screenshot(&ctx);
+    }
+}
+
+impl ScanApp {
+    fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let logo = self.logo.get_or_insert_with(|| {
+                let png = image::load_from_memory(LOGO_PNG).expect("built-in logo is a valid PNG");
+                ui.ctx().load_texture(
+                    "papercrab-logo",
+                    dynimage_to_colorimage(&png),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            ui.add(egui::Image::new(&*logo).fit_to_exact_size(Vec2::splat(44.0)));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Papercrab").size(19.0).strong());
+                ui.label(
+                    RichText::new(t(
+                        "Documents, captured cleanly.",
+                        "Dokumente, sauber erfasst.",
+                    ))
+                    .size(10.5)
+                    .color(MUTED),
+                );
+            });
+        });
+        ui.add_space(26.0);
+        ui.label(
+            RichText::new(t("WORKSPACE", "ARBEITSBEREICH"))
+                .size(9.5)
+                .color(FAINT),
+        );
+        ui.add_space(6.0);
+
+        for (view, icon, label) in [
+            (View::Scan, Icon::Scan, t("Scan", "Scannen")),
+            (View::Pages, Icon::Pages, t("Pages", "Seiten")),
+            (View::Profiles, Icon::Profiles, t("Profiles", "Profile")),
+            (
+                View::Settings,
+                Icon::Settings,
+                t("Settings", "Einstellungen"),
+            ),
+        ] {
+            nav_button(ui, icon, label, self.view == view, || self.view = view);
+        }
+
+        ui.add_space(18.0);
+        let missing = self.tool_status.iter().filter(|tool| !tool.present).count();
+        if missing > 0 {
+            theme::soft_card().show(ui, |ui| {
+                ui.set_width(190.0);
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Warning, 16.0, YELLOW);
+                    ui.label(
+                        RichText::new(tf!("{} system notice(s)", "{} Systemhinweis(e)", missing))
+                            .size(11.0)
+                            .color(YELLOW),
+                    );
+                });
+                ui.label(
+                    RichText::new(t("Details in Settings", "Details in den Einstellungen"))
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            });
+        }
+
+        ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 146.0).max(12.0)));
+        theme::soft_card().show(ui, |ui| {
+            ui.set_width(190.0);
+            ui.horizontal(|ui| {
+                ui.add_space(2.0);
+                ui.painter().circle_filled(
+                    ui.cursor().min + Vec2::new(4.0, 8.0),
+                    4.0,
+                    if self.devices.is_empty() { FAINT } else { MINT },
+                );
+                ui.add_space(12.0);
+                ui.label(RichText::new("SCANNER").size(9.5).color(MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Refresh, t("Reload devices", "Geräte neu laden")) {
+                        self.reload_devices();
+                    }
+                });
+            });
+            let label = self
+                .current_device()
+                .map(|device| {
+                    format!("{} {}", device.vendor, device.model)
+                        .trim()
+                        .to_string()
+                })
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| t("Not connected", "Nicht verbunden").into());
+            ui.label(RichText::new(label).size(12.5).strong());
+            ui.label(
+                RichText::new(
+                    self.current_device()
+                        .map(|device| device.backend.clone())
+                        .unwrap_or_else(|| t("SANE ready", "SANE bereit").into()),
+                )
+                .size(10.5)
+                .color(MUTED),
+            );
+        });
+    }
+
+    fn header_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(self.view.title()).size(25.0).strong());
+                ui.label(RichText::new(self.view.subtitle()).size(12.0).color(MUTED));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(&self.status).size(11.5).color(MINT));
+                    });
+                } else {
+                    status_pill(ui, MINT, MINT_DARK, &self.status);
+                }
+                if ui.add(theme::secondary(t("Reload", "Neu laden"))).clicked() {
+                    self.reload_devices();
+                }
+            });
+        });
+    }
+
+    fn scan_view(&mut self, ui: &mut egui::Ui, height: f32) {
+        ui.horizontal_top(|ui| {
+            let left_width = 326.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_width, height),
+                Layout::top_down(Align::Min),
+                |ui| self.setup_card(ui, left_width, height),
+            );
+            ui.add_space(14.0);
+            let right_width = ui.available_width().max(300.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_width, height),
+                Layout::top_down(Align::Min),
+                |ui| self.preview_card(ui, right_width, height),
+            );
+        });
+    }
+
+    fn setup_card(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        theme::card().show(ui, |ui| {
+            ui.set_width((width - 32.0).max(0.0));
+            ui.set_min_height((height - 32.0).max(0.0));
+            egui::ScrollArea::vertical()
+                .id_salt("scan-setup")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    theme::section_title(
+                        ui,
+                        t("Set up scan", "Scan einrichten"),
+                        Some(t(
+                            "Everything is read directly from the scanner.",
+                            "Alles wird direkt vom Scanner gelesen.",
+                        )),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(t("Device", "Gerät")).size(11.0).color(MUTED));
+                    let selected = self.current_device().map(Device::label).unwrap_or_else(|| {
+                        if self.loader.is_some() {
+                            t("Searching for scanners…", "Suche Scanner…")
+                        } else {
+                            t("No scanner found", "Kein Scanner gefunden")
+                        }
+                        .into()
+                    });
+                    let mut changed = false;
+                    egui::ComboBox::from_id_salt("device-select")
+                        .width(ui.available_width())
+                        .selected_text(truncate(&selected, 38))
+                        .show_ui(ui, |ui| {
+                            for device in &self.devices {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.selected_device,
+                                        Some(device.name.clone()),
+                                        device.label(),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                    if changed {
+                        self.pending_profile = self.current_device().and_then(|device| {
+                            self.config
+                                .profile_for_device(&device.vendor, &device.model)
+                                .cloned()
+                        });
+                        self.refresh_options();
+                    }
+
+                    ui.add_space(14.0);
+                    ui.label(RichText::new(t("Source", "Quelle")).size(11.0).color(MUTED));
+                    let sources = self
+                        .device_options
+                        .as_ref()
+                        .map(|options| options.source_values())
+                        .unwrap_or_default();
+                    if sources.is_empty() {
+                        ui.label(
+                            RichText::new(t(
+                                "The device reports no source.",
+                                "Keine Quellenangabe vom Gerät.",
+                            ))
+                            .size(11.5)
+                            .color(FAINT),
+                        );
+                    }
+                    for value in sources {
+                        let kind = classify_source_value(&value);
+                        let selected = self.source_value.as_deref() == Some(value.as_str());
+                        let label = format!("{}  ·  {}", value, kind.label());
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(label).size(11.5))
+                                    .fill(if selected { ACCENT_DARK } else { INPUT })
+                                    .stroke(if selected {
+                                        Stroke::new(1.0, ACCENT)
+                                    } else {
+                                        Stroke::new(1.0, BORDER_SOFT)
+                                    })
+                                    .corner_radius(CornerRadius::same(8))
+                                    .min_size(Vec2::new(ui.available_width(), 36.0)),
+                            )
+                            .clicked()
+                        {
+                            self.source_value = Some(value);
+                            self.set_source_kind(kind);
+                        }
+                    }
+
+                    ui.add_space(14.0);
+                    ui.label(
+                        RichText::new(t("Color mode", "Farbmodus"))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    let modes = self
+                        .device_options
+                        .as_ref()
+                        .map(|options| options.color_modes())
+                        .unwrap_or_else(|| vec![ColorMode::Gray]);
+                    ui.horizontal(|ui| {
+                        for mode in modes {
+                            if choice_button(ui, mode.label(), self.color_mode == mode, true) {
+                                self.color_mode = mode;
+                                self.mode_value = self
+                                    .device_options
+                                    .as_ref()
+                                    .and_then(|options| options.mode_value_for(mode))
+                                    .or_else(|| self.mode_value.clone());
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(t("Resolution", "Auflösung"))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                    let resolutions = self
+                        .device_options
+                        .as_ref()
+                        .map(|options| options.resolutions())
+                        .unwrap_or_default();
+                    if resolutions.is_empty() {
+                        ui.add(egui::Slider::new(&mut self.resolution, 50..=1200).text("dpi"));
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for resolution in resolutions.iter().take(8) {
+                                if choice_button(
+                                    ui,
+                                    &format!("{resolution}"),
+                                    self.resolution == *resolution,
+                                    true,
+                                ) {
+                                    self.resolution = *resolution;
+                                }
+                            }
+                        });
+                        ui.label(RichText::new("dpi").size(10.0).color(FAINT));
+                    }
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Duplex").size(11.0).color(MUTED));
+                    let has_duplex = self
+                        .device_options
+                        .as_ref()
+                        .map(|options| options.has_duplex_source())
+                        .unwrap_or(false);
+                    let has_simplex = self
+                        .device_options
+                        .as_ref()
+                        .map(|options| options.source_value_for(SourceKind::AdfSimplex).is_some())
+                        .unwrap_or(false);
+                    ui.horizontal(|ui| {
+                        if choice_button(ui, t("Off", "Aus"), self.duplex == DuplexMode::Off, true)
+                        {
+                            self.set_duplex(DuplexMode::Off);
+                        }
+                        if choice_button(
+                            ui,
+                            t("2 passes", "2 Durchgänge"),
+                            self.duplex == DuplexMode::TwoPass,
+                            has_simplex,
+                        ) {
+                            self.set_duplex(DuplexMode::TwoPass);
+                        }
+                        if choice_button(
+                            ui,
+                            t("Device", "Gerät"),
+                            self.duplex == DuplexMode::Real,
+                            has_duplex,
+                        ) {
+                            self.set_duplex(DuplexMode::Real);
+                        }
+                    });
+                    if !has_duplex {
+                        wrapped_label(
+                            ui,
+                            RichText::new(t(
+                                "No duplex source detected – two passes are possible.",
+                                "Keine Duplex-Quelle erkannt – zwei Durchgänge sind möglich.",
+                            ))
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                    }
+
+                    ui.add_space(10.0);
+                    if ui
+                        .checkbox(
+                            &mut self.remove_blank_pages,
+                            t(
+                                "Remove blank pages automatically",
+                                "Leerseiten automatisch entfernen",
+                            ),
+                        )
+                        .changed()
+                    {
+                        self.sync_config();
+                    }
+
+                    ui.add_space(14.0);
+                    if self.scanning {
+                        // Seitenzahl im Einzug ist vorher unbekannt: laufender Balken plus Zähler.
+                        ui.add(
+                            egui::ProgressBar::new(0.0)
+                                .animate(true)
+                                .text(tf!(
+                                    "{} page(s) scanned",
+                                    "{} Seite(n) gescannt",
+                                    self.progress_pages
+                                ))
+                                .corner_radius(CornerRadius::same(3)),
+                        );
+                        ui.add_space(6.0);
+                        if ui
+                            .add(theme::danger(t("Stop scan", "Scan stoppen")))
+                            .clicked()
+                        {
+                            self.cancel_scan();
+                        }
+                    } else {
+                        let scan_text = if self.source_kind == SourceKind::Flatbed {
+                            t("Scan page", "Seite scannen")
+                        } else {
+                            t("Scan stack", "Stapel scannen")
+                        };
+                        if ui
+                            .add_enabled(self.current_device().is_some(), theme::primary(scan_text))
+                            .clicked()
+                        {
+                            self.start_scan(PendingScan::Fronts);
+                        }
+                    }
+
+                    if self.source_kind == SourceKind::Flatbed
+                        && !self.scanning
+                        && !self.pages.is_empty()
+                        && ui
+                            .add(theme::secondary(t("+ Another page", "+ Weitere Seite")))
+                            .clicked()
+                    {
+                        self.start_scan(PendingScan::MorePage);
+                    }
+                    if self.duplex == DuplexMode::TwoPass
+                        && !self.pending_fronts.is_empty()
+                        && !self.scanning
+                    {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(theme::secondary(t("Scan back sides", "Rückseiten scannen")))
+                            .clicked()
+                        {
+                            self.start_scan(PendingScan::Backs);
+                        }
+                        ui.label(
+                            RichText::new(t(
+                                "Flip the stack, then scan the back sides.",
+                                "Stapel umdrehen, dann Rückseiten scannen.",
+                            ))
+                            .size(10.5)
+                            .color(MINT),
+                        );
+                    }
+                });
+        });
+    }
+
+    fn preview_card(&mut self, ui: &mut egui::Ui, width: f32, height: f32) {
+        theme::card().show(ui, |ui| {
+            ui.set_width((width - 32.0).max(0.0));
+            ui.set_min_height((height - 32.0).max(0.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t("Preview", "Vorschau")).size(15.0).strong());
+                ui.label(
+                    RichText::new(tf!("{} page(s)", "{} Seite(n)", self.pages.len()))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(
+                        ui,
+                        Icon::RotateRight,
+                        t("Rotate clockwise", "Im Uhrzeigersinn drehen"),
+                    ) {
+                        self.rotate_selected(true);
+                    }
+                    if icon_button(
+                        ui,
+                        Icon::RotateLeft,
+                        t("Rotate counter-clockwise", "Gegen Uhrzeigersinn drehen"),
+                    ) {
+                        self.rotate_selected(false);
+                    }
+                    if icon_button(ui, Icon::Trash, t("Delete page", "Seite löschen")) {
+                        self.delete_selected();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            let filmstrip_height = 132.0;
+            let image_height = (ui.available_height() - filmstrip_height - 10.0).max(180.0);
+            Frame::new()
+                .fill(INPUT)
+                .stroke(Stroke::new(1.0, BORDER_SOFT))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width((width - 54.0).max(0.0));
+                    ui.set_height((image_height - 20.0).max(0.0));
+                    if let Some(index) = self.selected_page {
+                        if let Some(texture) = self.page_texture(ui.ctx(), index) {
+                            let available = ui.available_size();
+                            let aspect = texture.size()[0] as f32 / texture.size()[1].max(1) as f32;
+                            let mut size = available;
+                            if size.x / size.y > aspect {
+                                size.x = size.y * aspect;
+                            } else {
+                                size.y = size.x / aspect;
+                            }
+                            ui.vertical_centered(|ui| {
+                                ui.add(
+                                    egui::Image::new(&texture)
+                                        .fit_to_exact_size(size)
+                                        .corner_radius(CornerRadius::same(4)),
+                                );
+                            });
+                            ui.label(
+                                RichText::new(tf!(
+                                    "Page {} of {}",
+                                    "Seite {} von {}",
+                                    index + 1,
+                                    self.pages.len()
+                                ))
+                                .size(10.5)
+                                .color(MUTED),
+                            );
+                        }
+                    } else {
+                        empty_preview(ui);
+                    }
+                });
+
+            ui.add_space(10.0);
+            self.filmstrip_ui(ui, filmstrip_height);
+        });
+    }
+
+    fn filmstrip_ui(&mut self, ui: &mut egui::Ui, height: f32) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("PAGES", "SEITEN")).size(9.5).color(FAINT));
+            ui.label(
+                RichText::new(t("Drag to reorder", "Ziehen zum Sortieren"))
+                    .size(10.0)
+                    .color(FAINT),
+            );
+        });
+        if self.pages.is_empty() {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(t(
+                    "Your thumbnails appear here.",
+                    "Deine Miniaturen erscheinen hier.",
+                ))
+                .size(11.5)
+                .color(FAINT),
+            );
+            return;
+        }
+        let mut move_to = None;
+        let mut select = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("filmstrip")
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for index in 0..self.pages.len() {
+                        let Some(texture) = self.page_texture(ui.ctx(), index) else {
+                            continue;
+                        };
+                        let selected = self.selected_page == Some(index);
+                        let id = Id::unique(("filmstrip", self.pages[index].id));
+                        ui.dnd_drag_source(id, index, |ui| {
+                            let frame = Frame::new()
+                                .fill(CARD_HIGH)
+                                .stroke(if selected {
+                                    Stroke::new(2.0, ACCENT)
+                                } else {
+                                    Stroke::new(1.0, BORDER)
+                                })
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::same(4));
+                            let (_, dropped) =
+                                ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                                    ui.add(
+                                        egui::Image::new(&texture)
+                                            .fit_to_exact_size(Vec2::new(68.0, 88.0))
+                                            .corner_radius(CornerRadius::same(3)),
+                                    );
+                                    ui.label(
+                                        RichText::new(if self.pages[index].blank {
+                                            tf!("{} · blank", "{} · leer", index + 1)
+                                        } else {
+                                            (index + 1).to_string()
+                                        })
+                                        .size(10.0)
+                                        .color(if selected { ACCENT } else { MUTED }),
+                                    );
+                                });
+                            if let Some(from) = dropped {
+                                move_to = Some((*from, index));
+                            }
+                            if ui
+                                .interact(
+                                    ui.min_rect(),
+                                    Id::unique(("filmstrip-select", index)),
+                                    Sense::click(),
+                                )
+                                .clicked()
+                            {
+                                select = Some(index);
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+        if let Some(index) = select {
+            self.selected_page = Some(index);
+        }
+        if let Some((from, to)) = move_to {
+            self.move_page(from, to);
+        }
+    }
+
+    fn pages_view(&mut self, ui: &mut egui::Ui, height: f32) {
+        ui.horizontal_top(|ui| {
+            let preview_width = 340.0;
+            let grid_width = (ui.available_width() - preview_width - 14.0).max(320.0);
+            theme::card().show(ui, |ui| {
+                ui.set_width((grid_width - 32.0).max(0.0));
+                ui.set_height((height - 32.0).max(0.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(t("All pages", "Alle Seiten"))
+                            .size(15.0)
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new(tf!("{} in the stack", "{} im Stapel", self.pages.len()))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                });
+                ui.add_space(10.0);
+                if self.pages.is_empty() {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        icons::show(ui, Icon::Pages, 42.0, FAINT);
+                        ui.label(
+                            RichText::new(t("No pages yet", "Noch keine Seiten"))
+                                .size(15.0)
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new(t(
+                                "Start a scan in the “Scan” section.",
+                                "Starte einen Scan im Bereich „Scannen“.",
+                            ))
+                            .color(MUTED),
+                        );
+                        if ui
+                            .add(theme::primary(t("Go to scan", "Zum Scan")))
+                            .clicked()
+                        {
+                            self.view = View::Scan;
+                        }
+                    });
+                } else {
+                    let mut move_to = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("page-grid")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for index in 0..self.pages.len() {
+                                    let Some(texture) = self.page_texture(ui.ctx(), index) else {
+                                        continue;
+                                    };
+                                    let selected = self.selected_page == Some(index);
+                                    let id = Id::unique(("grid", self.pages[index].id));
+                                    ui.dnd_drag_source(id, index, |ui| {
+                                        let (_, dropped) = ui.dnd_drop_zone::<usize, _>(
+                                            Frame::new()
+                                                .fill(if selected { ACCENT_DARK } else { INPUT })
+                                                .stroke(if selected {
+                                                    Stroke::new(2.0, ACCENT)
+                                                } else {
+                                                    Stroke::new(1.0, BORDER_SOFT)
+                                                })
+                                                .corner_radius(CornerRadius::same(9))
+                                                .inner_margin(Margin::same(7)),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Image::new(&texture)
+                                                        .fit_to_exact_size(Vec2::new(112.0, 146.0))
+                                                        .corner_radius(CornerRadius::same(4)),
+                                                );
+                                                ui.label(
+                                                    RichText::new(tf!(
+                                                        "Page {}",
+                                                        "Seite {}",
+                                                        index + 1
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(if selected { ACCENT } else { MUTED }),
+                                                );
+                                                if self.pages[index].blank {
+                                                    ui.label(
+                                                        RichText::new(t(
+                                                            "detected as blank",
+                                                            "leer erkannt",
+                                                        ))
+                                                        .size(9.5)
+                                                        .color(YELLOW),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                        if let Some(from) = dropped {
+                                            move_to = Some((*from, index));
+                                        }
+                                        if ui
+                                            .interact(
+                                                ui.min_rect(),
+                                                Id::unique(("grid-select", index)),
+                                                Sense::click(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.selected_page = Some(index);
+                                        }
+                                    });
+                                    ui.add_space(10.0);
+                                }
+                            });
+                        });
+                    if let Some((from, to)) = move_to {
+                        self.move_page(from, to);
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(preview_width, height),
+                Layout::top_down(Align::Min),
+                |ui| self.preview_card(ui, preview_width, height),
+            );
+        });
+    }
+
+    fn profiles_view(&mut self, ui: &mut egui::Ui, height: f32) {
+        ui.horizontal_top(|ui| {
+            let list_width: f32 = 300.0;
+            theme::card().show(ui, |ui| {
+                ui.set_width((list_width - 32.0).max(0.0));
+                ui.set_height((height - 32.0).max(0.0));
+                ui.label(RichText::new(t("Saved profiles", "Gespeicherte Profile")).size(15.0).strong());
+                ui.add_space(10.0);
+                if self.config.profiles.is_empty() {
+                    ui.label(RichText::new(t("No profiles saved yet.", "Noch keine Profile gespeichert.")).color(MUTED));
+                }
+                let profiles = self.config.profiles.clone();
+                for profile in profiles {
+                    let selected = self.profile_name == profile.name;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(&profile.name)
+                                    .size(12.0)
+                                    .color(if selected { ACCENT } else { TEXT }),
+                            )
+                            .fill(if selected { ACCENT_DARK } else { INPUT })
+                            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::new(1.0, BORDER_SOFT) })
+                            .corner_radius(CornerRadius::same(9))
+                            .min_size(Vec2::new(ui.available_width(), 54.0)),
+                        )
+                        .clicked()
+                    {
+                        self.apply_profile(&profile);
+                    }
+                    ui.add_space(6.0);
+                }
+                ui.add_space(8.0);
+                if ui.add(theme::secondary(t("+ New profile", "+ Neues Profil"))).clicked() {
+                    self.profile_name.clear();
+                    self.make_default = false;
+                    self.status = t("New profile prepared.", "Neues Profil vorbereitet.").into();
+                }
+            });
+            ui.add_space(14.0);
+            let form_width = ui.available_width();
+            theme::card().show(ui, |ui| {
+                ui.set_width((form_width - 32.0).max(0.0));
+                ui.set_height((height - 32.0).max(0.0));
+                egui::ScrollArea::vertical()
+                    .id_salt("profile-form")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        theme::section_title(ui, t("Edit profile", "Profil bearbeiten"), Some(t("The device is recognized by vendor and model.", "Gerät wird über Hersteller und Modell wiedererkannt.")));
+                        ui.add_space(12.0);
+                        ui.label("Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.profile_name)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(t("e.g. Brother – Feeder – 300 dpi Grayscale", "z. B. Brother – Einzug – 300 dpi Graustufen")),
+                        );
+                        ui.add_space(14.0);
+                        if let Some(device) = self.current_device() {
+                            theme::soft_card().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(device.label()).strong());
+                                ui.label(
+                                    RichText::new(tf!("Recognized as {}", "Erkannt als {}", device.match_key()))
+                                        .size(10.5)
+                                        .color(MUTED),
+                                );
+                            });
+                            ui.add_space(14.0);
+                        }
+                        egui::Grid::new("profile-summary").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                            summary_row(ui, t("Source", "Quelle"), self.source_kind.label());
+                            summary_row(ui, t("Color mode", "Farbmodus"), self.color_mode.label());
+                            summary_row(ui, t("Resolution", "Auflösung"), &format!("{} dpi", self.resolution));
+                            summary_row(ui, "Duplex", self.duplex.label());
+                        });
+                        ui.add_space(16.0);
+                        ui.checkbox(&mut self.make_default, t("Use as default profile", "Als Standardprofil verwenden"));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.add(theme::primary(t("Save profile", "Profil speichern"))).clicked() {
+                                self.save_profile();
+                            }
+                            if !self.profile_name.trim().is_empty()
+                                && self.config.profiles.iter().any(|profile| profile.name == self.profile_name)
+                                && ui.add(theme::danger(t("Delete", "Löschen"))).clicked()
+                            {
+                                self.delete_profile();
+                            }
+                        });
+                        ui.add_space(16.0);
+                        wrapped_label(
+                            ui,
+                            RichText::new(t("Tip: set source, color mode and resolution in the “Scan” section.", "Tipp: Quelle, Farbmodus und Auflösung stellst du im Bereich „Scannen“ ein."))
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                    });
+            });
+        });
+    }
+
+    fn settings_view(&mut self, ui: &mut egui::Ui, _height: f32) {
+        egui::ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    let left_width = (ui.available_width() * 0.54).clamp(320.0, 560.0);
+                    // Cards in a horizontal row need their own top-down layout, or their content
+                    // runs sideways and pushes the second card to zero width.
+                    ui.allocate_ui_with_layout(Vec2::new(left_width, 0.0), Layout::top_down(Align::Min), |ui| theme::card().show(ui, |ui| {
+                        ui.set_width((left_width - 32.0).max(0.0));
+                        theme::section_title(ui, t("Language", "Sprache"), Some(t("Language of the app.", "Sprache der App.")));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            for (code, name) in [("en", "English"), ("de", "Deutsch")] {
+                                if choice_button(ui, name, self.config.language == code, true) && self.config.language != code {
+                                    self.config.language = code.into();
+                                    crate::i18n::set_language(code);
+                                    self.status = t("Language changed.", "Sprache geändert.").into();
+                                    if let Err(error) = self.config.save() {
+                                        self.error = Some(error.to_string());
+                                    }
+                                }
+                            }
+                        });
+                        ui.add_space(20.0);
+                        theme::section_title(ui, t("PDF & output", "PDF & Ausgabe"), Some(t("Save searchable PDFs or send them straight to Paperless.", "Durchsuchbar speichern oder direkt an Paperless senden.")));
+                        ui.add_space(14.0);
+                        ui.checkbox(&mut self.ocr_enabled, t("Enable OCR (searchable PDF)", "OCR aktivieren (durchsuchbares PDF)"));
+                        ui.horizontal(|ui| {
+                            ui.label(t("Language", "Sprache"));
+                            ui.add(egui::TextEdit::singleline(&mut self.ocr_language).desired_width(90.0).hint_text("deu"));
+                        });
+                        ui.label(RichText::new(t("Tesseract language code, e.g. eng or eng+deu.", "Tesseract-Sprachcode, z. B. deu oder eng+deu.")).size(10.5).color(MUTED));
+                        ui.add_space(10.0);
+                        ui.label(t("File name pattern", "Dateinamensschema"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.filename_schema)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("scan_%Y-%m-%d_%H%M%S.pdf"),
+                        );
+                        ui.add_space(12.0);
+                        folder_row(ui, t("Target folder", "Zielordner"), &mut self.target_dir, t("Choose target folder", "Zielordner auswählen"));
+                        folder_row(ui, t("Paperless consume", "Paperless-Consume"), &mut self.paperless_dir, t("Choose consume folder", "Consume-Ordner auswählen"));
+                        ui.add_space(12.0);
+                        ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically", "Leerseiten automatisch entfernen"));
+                        ui.add_space(14.0);
+                        if ui.add(theme::primary(t("Save settings", "Einstellungen speichern"))).clicked() {
+                            self.save_settings();
+                        }
+                    }));
+                    ui.add_space(14.0);
+                    let right_width = (ui.available_width() - 2.0).max(280.0);
+                    ui.allocate_ui_with_layout(Vec2::new(right_width, 0.0), Layout::top_down(Align::Min), |ui| theme::card().show(ui, |ui| {
+                        ui.set_width((right_width - 32.0).max(0.0));
+                        theme::section_title(ui, "System", Some(t("External tools for scanning and PDF.", "Externe Werkzeuge für Scan und PDF.")));
+                        ui.add_space(12.0);
+                        for tool in &self.tool_status {
+                            ui.horizontal(|ui| {
+                                let (color, text) = if tool.present {
+                                    (MINT, t("ready", "bereit"))
+                                } else {
+                                    (YELLOW, t("missing", "fehlt"))
+                                };
+                                ui.painter().circle_filled(ui.cursor().min + Vec2::new(4.0, 10.0), 4.0, color);
+                                ui.add_space(14.0);
+                                ui.label(RichText::new(tool.name).strong());
+                                ui.label(RichText::new(text).size(11.0).color(color));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(tool.package).size(10.5).color(MUTED));
+                                });
+                            });
+                            if !tool.present {
+                                wrapped_label(ui, RichText::new(&tool.hint).size(10.5).color(YELLOW));
+                            }
+                            ui.add_space(8.0);
+                        }
+                        wrapped_label(
+                            ui,
+                            RichText::new(t("Wayland file dialogs need xdg-desktop-portal and a matching portal backend.", "Wayland-Dateidialoge benötigen xdg-desktop-portal und das passende Portal-Backend."))
+                                .size(10.5)
+                                .color(MUTED),
+                        );
+                    }));
+                });
+                ui.add_space(14.0);
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_title(
+                        ui,
+                        t("Advanced original options", "Erweiterte Original-Optionen"),
+                        Some(t("All extra options straight from the scanner – also for unknown devices.", "Alle zusätzlichen Optionen direkt vom Scanner – auch für unbekannte Geräte.")),
+                    );
+                    ui.add_space(12.0);
+                    self.advanced_options_ui(ui);
+                });
+            });
+    }
+
+    fn advanced_options_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(options) = self.device_options.clone() else {
+            ui.label(
+                RichText::new(t(
+                    "No scanner options loaded.",
+                    "Keine Scanner-Optionen geladen.",
+                ))
+                .color(MUTED),
+            );
+            return;
+        };
+        let core = [
+            self.source_option_name().unwrap_or_default().to_lowercase(),
+            self.mode_option_name().unwrap_or_default().to_lowercase(),
+            self.resolution_option_name()
+                .unwrap_or_default()
+                .to_lowercase(),
+        ];
+        let mut shown = 0;
+        for option in &options.options {
+            if core
+                .iter()
+                .any(|name| !name.is_empty() && name == &option.name.to_lowercase())
+            {
+                continue;
+            }
+            shown += 1;
+            ui.push_id(&option.name, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(if option.description.is_empty() {
+                            &option.name
+                        } else {
+                            &option.description
+                        })
+                        .size(11.5)
+                        .strong(),
+                    );
+                    ui.label(
+                        RichText::new(format!("--{}", option.name))
+                            .size(10.0)
+                            .color(FAINT),
+                    );
+                });
+                match &option.value {
+                    OptionValue::Choice { values, current } => {
+                        let mut value = self
+                            .override_value(&option.name)
+                            .or_else(|| current.clone())
+                            .unwrap_or_default();
+                        let combo = egui::ComboBox::from_id_salt(&option.name)
+                            .selected_text(if value.is_empty() {
+                                t("Default", "Standard")
+                            } else {
+                                &value
+                            })
+                            .width(ui.available_width().min(360.0));
+                        combo.show_ui(ui, |ui| {
+                            for choice in values {
+                                ui.selectable_value(&mut value, choice.clone(), choice);
+                            }
+                        });
+                        if value != current.clone().unwrap_or_default() {
+                            self.set_override(&option.name, value);
+                        }
+                    }
+                    OptionValue::Boolean { current, on, off } => {
+                        let mut enabled = self
+                            .override_value(&option.name)
+                            .map(|value| value.eq_ignore_ascii_case(on))
+                            .unwrap_or(*current);
+                        if ui.checkbox(&mut enabled, "").changed() {
+                            self.set_override(
+                                &option.name,
+                                if enabled { on.clone() } else { off.clone() },
+                            );
+                        }
+                    }
+                    OptionValue::Range {
+                        min,
+                        max,
+                        step,
+                        current,
+                        integer,
+                        ..
+                    } => {
+                        let mut value = self
+                            .override_value(&option.name)
+                            .and_then(|value| value.parse::<f64>().ok())
+                            .or(*current)
+                            .unwrap_or(*min);
+                        let value_text = if *integer {
+                            format!("{value:.0}")
+                        } else {
+                            format!("{value:.2}")
+                        };
+                        let slider = egui::Slider::new(&mut value, *min..=*max)
+                            .step_by(step.unwrap_or(if *integer { 1.0 } else { 0.1 }))
+                            .text(value_text);
+                        if ui.add(slider).changed() {
+                            self.set_override(&option.name, format_value(value, *integer));
+                        }
+                    }
+                    OptionValue::Text { current } => {
+                        let mut value = self
+                            .override_value(&option.name)
+                            .or_else(|| current.clone())
+                            .unwrap_or_default();
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut value).desired_width(360.0))
+                            .changed()
+                        {
+                            self.set_override(&option.name, value);
+                        }
+                    }
+                    OptionValue::Inactive => {
+                        ui.label(
+                            RichText::new(t(
+                                "Currently inactive on the scanner.",
+                                "Derzeit vom Scanner inaktiv.",
+                            ))
+                            .size(10.5)
+                            .color(FAINT),
+                        );
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+        if shown == 0 {
+            ui.label(
+                RichText::new(t(
+                    "No extra options available.",
+                    "Keine zusätzlichen Optionen vorhanden.",
+                ))
+                .color(MUTED),
+            );
+        }
+        ui.collapsing(
+            t("Raw output of scanimage -A", "Rohausgabe von scanimage -A"),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut options.raw.clone())
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    });
+            },
+        );
+    }
+
+    fn footer_ui(&mut self, ui: &mut egui::Ui) {
+        Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER_SOFT))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tf!("{} page(s)", "{} Seite(n)", self.pages.len()))
+                            .size(13.0)
+                            .strong(),
+                    );
+                    let blanks = self.pages.iter().filter(|page| page.blank).count();
+                    if blanks > 0 {
+                        ui.label(
+                            RichText::new(tf!("{} detected as blank", "{} leer erkannt", blanks))
+                                .size(11.0)
+                                .color(YELLOW),
+                        );
+                    }
+                    if self.ocr_enabled {
+                        status_pill(ui, MINT, MINT_DARK, t("OCR on", "OCR an"));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.pages.is_empty()
+                                    && self.paperless_dir.is_some()
+                                    && self.pdf_job.is_none(),
+                                theme::primary(t("Send to Paperless", "An Paperless senden")),
+                            )
+                            .clicked()
+                        {
+                            self.send_to_paperless();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.pages.is_empty() && self.pdf_job.is_none(),
+                                theme::secondary(t("Save as PDF", "Als PDF speichern")),
+                            )
+                            .clicked()
+                        {
+                            self.save_pdf_dialog();
+                        }
+                    });
+                });
+            });
+    }
+}
+
+fn paint_background(ui: &mut egui::Ui) {
+    let rect = ui.max_rect();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0, BG);
+    painter.circle_filled(
+        rect.right_top() + Vec2::new(40.0, 30.0),
+        260.0,
+        Color32::from_rgba_unmultiplied(76, 92, 170, 20),
+    );
+    painter.circle_filled(
+        rect.left_bottom() + Vec2::new(160.0, 80.0),
+        220.0,
+        Color32::from_rgba_unmultiplied(46, 132, 120, 12),
+    );
+}
+
+fn nav_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, mut click: impl FnMut()) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(196.0, 40.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if selected {
+        ACCENT_DARK
+    } else if response.hovered() {
+        CARD
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if selected {
+        Stroke::new(1.0, Color32::from_rgb(67, 81, 132))
+    } else {
+        Stroke::NONE
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(9),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect =
+        egui::Rect::from_min_size(rect.left_top() + Vec2::new(12.0, 11.0), Vec2::splat(18.0));
+    let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(icon_rect));
+    icons::show(
+        &mut icon_ui,
+        icon,
+        18.0,
+        if selected { ACCENT } else { MUTED },
+    );
+    ui.painter().text(
+        rect.left_center() + Vec2::new(42.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.5),
+        if selected { TEXT } else { MUTED },
+    );
+    if response.clicked() {
+        click();
+    }
+}
+
+/// Kleiner Knopf mit gezeichnetem Icon (die Schrift hat keine Pfeil-/Papierkorb-Zeichen).
+fn icon_button(ui: &mut egui::Ui, icon: Icon, hint: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let response = response
+        .on_hover_text(hint)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), CARD_HIGH);
+    }
+    let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(5.0)));
+    icons::show(
+        &mut icon_ui,
+        icon,
+        18.0,
+        if response.hovered() { TEXT } else { MUTED },
+    );
+    response.clicked()
+}
+
+fn choice_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool) -> bool {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).size(11.0).color(if selected {
+            TEXT
+        } else {
+            MUTED
+        }))
+        .fill(if selected { ACCENT_DARK } else { INPUT })
+        .stroke(if selected {
+            Stroke::new(1.0, ACCENT)
+        } else {
+            Stroke::new(1.0, BORDER_SOFT)
+        })
+        .corner_radius(CornerRadius::same(7))
+        .min_size(Vec2::new(34.0, 30.0)),
+    );
+    response.clicked()
+}
+
+fn status_pill(ui: &mut egui::Ui, color: Color32, background: Color32, text: &str) {
+    let text = truncate(text, 42);
+    let response = ui.add(
+        egui::Button::new(RichText::new(text).size(10.5).color(color))
+            .fill(background)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(255))
+            .min_size(Vec2::new(28.0, 26.0)),
+    );
+    let _ = response;
+}
+
+fn wrapped_label(ui: &mut egui::Ui, text: RichText) {
+    ui.add(egui::Label::new(text).wrap());
+}
+
+fn error_banner(ui: &mut egui::Ui, message: &str) {
+    Frame::new()
+        .fill(CORAL_DARK)
+        .stroke(Stroke::new(1.0, Color32::from_rgb(104, 51, 48)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                icons::show(ui, Icon::Warning, 17.0, CORAL);
+                wrapped_label(
+                    ui,
+                    RichText::new(message)
+                        .size(11.5)
+                        .color(Color32::from_rgb(255, 210, 205)),
+                );
+            });
+        });
+}
+
+fn empty_preview(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center() - Vec2::new(0.0, 22.0);
+    let paper = egui::Rect::from_center_size(center, Vec2::new(126.0, 166.0));
+    painter.rect_filled(
+        paper.translate(Vec2::new(10.0, -8.0)),
+        8,
+        Color32::from_rgb(43, 51, 68),
+    );
+    painter.rect_filled(
+        paper.translate(Vec2::new(5.0, -4.0)),
+        8,
+        Color32::from_rgb(61, 70, 89),
+    );
+    painter.rect_filled(paper, 8, Color32::from_rgb(237, 240, 245));
+    for (index, width) in [82.0, 96.0, 72.0, 88.0, 52.0].into_iter().enumerate() {
+        let y = center.y - 48.0 + index as f32 * 18.0;
+        painter.line_segment(
+            [
+                Pos2::new(center.x - 43.0, y),
+                Pos2::new(center.x - 43.0 + width, y),
+            ],
+            Stroke::new(3.0, Color32::from_rgb(173, 182, 198)),
+        );
+    }
+    painter.text(
+        rect.center() + Vec2::new(0.0, 88.0),
+        egui::Align2::CENTER_CENTER,
+        t("No pages yet", "Noch keine Seiten"),
+        egui::FontId::proportional(15.0),
+        TEXT,
+    );
+    painter.text(
+        rect.center() + Vec2::new(0.0, 112.0),
+        egui::Align2::CENTER_CENTER,
+        t(
+            "Scan a stack – your pages appear here.",
+            "Scanne einen Stapel – deine Seiten erscheinen hier.",
+        ),
+        egui::FontId::proportional(11.0),
+        MUTED,
+    );
+}
+
+fn folder_row(ui: &mut egui::Ui, label: &str, path: &mut Option<PathBuf>, title: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.5));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(theme::secondary("…")).clicked() {
+                if let Some(selected) = rfd::FileDialog::new().set_title(title).pick_folder() {
+                    *path = Some(selected);
+                }
+            }
+            let text = path
+                .as_ref()
+                .map(|path| truncate(&path.display().to_string(), 42))
+                .unwrap_or_else(|| t("Not set", "Nicht festgelegt").into());
+            ui.label(RichText::new(text).size(10.5).color(if path.is_some() {
+                MUTED
+            } else {
+                FAINT
+            }));
+        });
+    });
+}
+
+fn summary_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).size(11.0).color(MUTED));
+    ui.label(RichText::new(value).size(11.5));
+    ui.end_row();
+}
+
+fn prefer_color(modes: Vec<ColorMode>) -> ColorMode {
+    if modes.contains(&ColorMode::Gray) {
+        ColorMode::Gray
+    } else if modes.contains(&ColorMode::Color) {
+        ColorMode::Color
+    } else if modes.contains(&ColorMode::Lineart) {
+        ColorMode::Lineart
+    } else {
+        ColorMode::Gray
+    }
+}
+
+fn first_mode(options: &DeviceOptions) -> Option<String> {
+    options
+        .mode_option()
+        .and_then(|option| match &option.value {
+            OptionValue::Choice { values, .. } => values.first().cloned(),
+            _ => None,
+        })
+}
+
+fn nearest_res(list: Vec<u32>, target: u32) -> Option<u32> {
+    list.into_iter()
+        .min_by_key(|resolution| (*resolution as i64 - target as i64).abs())
+}
+
+fn source_kind_from_label(label: &str) -> Option<SourceKind> {
+    match label.to_lowercase().as_str() {
+        "flachbett" => Some(SourceKind::Flatbed),
+        "einzug einseitig" => Some(SourceKind::AdfSimplex),
+        "einzug duplex" => Some(SourceKind::AdfDuplex),
+        _ => None,
+    }
+}
+
+fn color_mode_from_label(label: &str) -> Option<ColorMode> {
+    match label.to_lowercase().as_str() {
+        "farbe" => Some(ColorMode::Color),
+        "graustufen" => Some(ColorMode::Gray),
+        "s/w" => Some(ColorMode::Lineart),
+        _ => None,
+    }
+}
+
+fn format_value(value: f64, integer: bool) -> String {
+    if integer {
+        format!("{value:.0}")
+    } else {
+        format!("{value}")
+    }
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut out = text
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect::<String>();
+        out.push('…');
+        out
+    }
+}
+
+use eframe::egui::Pos2;
+
+/// Anzeige-Textur, verkleinert: volle Scanauflösung (1200 dpi ≈ 10000 px) sprengt die
+/// maximale GPU-Texturgröße und kostet pro Seite Dutzende MB Grafikspeicher.
+const PREVIEW_MAX_SIDE: u32 = 1600;
+
+fn dynimage_to_colorimage(image: &image::DynamicImage) -> egui::ColorImage {
+    let rgba = if image.width().max(image.height()) > PREVIEW_MAX_SIDE {
+        image
+            .thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE)
+            .to_rgba8()
+    } else {
+        image.to_rgba8()
+    };
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let pixels = rgba
+        .pixels()
+        .map(|pixel| {
+            egui::Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3])
+        })
+        .collect();
+    egui::ColorImage::new(size, pixels)
+}

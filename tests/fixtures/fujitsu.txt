@@ -1,0 +1,16 @@
+All options specific to device `fujitsu:ScanSnap:0':
+
+  Scan Mode:
+    --mode Lineart|Gray|Color [Color]
+        Selects the scan mode.
+    --resolution 50..600dpi [300]
+    --source ADF Front|ADF Back|ADF Duplex [ADF Front]
+        Selects the scan source.
+  Duplex:
+    --duplex[=(yes|no)] [no]
+        Enable duplex.
+  Geometry:
+    -l 0..216mm (in steps of 0.1) [0]
+    -t 0..356mm (in steps of 0.1) [0]
+    -x 0..216mm (in steps of 0.1) [216]
+    -y 0..356mm (in steps of 0.1) [356]
