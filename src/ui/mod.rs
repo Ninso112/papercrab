@@ -2,6 +2,7 @@
 
 mod archive;
 mod icons;
+mod palette;
 mod theme;
 
 use std::path::PathBuf;
@@ -277,6 +278,8 @@ pub struct ScanApp {
     archive_ocr: Option<(Receiver<ArchiveOcrResult>, usize, usize)>,
     /// Something to know that is no error (an info banner above the view).
     notice: Option<String>,
+    /// The command palette (Ctrl+K).
+    palette: palette::Palette,
     /// The archive section's own state (`archive`).
     archive_ui: archive::ArchiveUi,
     /// The PDF whose pages are in the stack to be edited, saved back over it.
@@ -393,6 +396,7 @@ impl ScanApp {
             archive: Default::default(),
             archive_query: String::new(),
             archive_job: None,
+            palette: Default::default(),
             archive_ui: Default::default(),
             editing: None,
             archive_duplicates: None,
@@ -2310,7 +2314,15 @@ impl ScanApp {
     /// Keyboard shortcuts; none while a text field has the keyboard.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        if ctx.egui_wants_keyboard_input() {
+        // The palette opens from anywhere, a text field too; while it is open it has the keys.
+        let palette = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND, Key::K)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P)
+        });
+        if palette {
+            self.palette.open = !self.palette.open;
+        }
+        if self.palette.open || ctx.egui_wants_keyboard_input() {
             return;
         }
         let cmd = Modifiers::COMMAND;
@@ -2479,6 +2491,7 @@ impl eframe::App for ScanApp {
 
         self.windows_ui(&ctx);
         self.archive_windows_ui(&ctx);
+        self.palette_ui(&ctx);
         self.close_question_ui(&ctx);
         self.archive_ocr_question_ui(&ctx);
         self.handle_screenshot(&ctx);
@@ -4094,6 +4107,7 @@ impl ScanApp {
                         let shift = t("Shift");
                         egui::Grid::new("shortcuts").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
                         for (keys, action) in [
+                            (format!("{ctrl}+K"), t("Command palette")),
                             (format!("{ctrl}+Enter"), t("Scan")),
                             (format!("{ctrl}+{shift}+Enter"), t("Scan and save")),
                             ("Esc".to_string(), t("Stop scan")),
