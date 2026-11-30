@@ -364,3 +364,25 @@ fn an_archived_pdf_is_made_searchable_in_place() {
     assert_eq!(std::fs::read(&broken).unwrap(), b"not a pdf");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An invoice read by the real Tesseract gives its payment details, and a GiroCode with them.
+#[test]
+#[ignore = "needs tesseract with German"]
+fn payment_details_from_a_scanned_invoice() {
+    let invoice = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/invoice_de.png"
+    ))
+    .unwrap();
+    let text = crate::pdf::read_text(&invoice, "deu").unwrap();
+    let payment = crate::payment::find(&text).unwrap_or_else(|| panic!("nothing in\n{text}"));
+    assert_eq!(
+        payment.iban.as_deref(),
+        Some("DE89 3704 0044 0532 0130 00"),
+        "{text}"
+    );
+    assert_eq!(payment.amount.as_deref(), Some("156.34"), "{text}");
+    assert_eq!(payment.due.as_deref(), Some("2026-03-26"), "{text}");
+    assert_eq!(payment.reference.as_deref(), Some("2026-00417"), "{text}");
+    assert!(crate::payment::epc_payload(&payment).is_some());
+}

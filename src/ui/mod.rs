@@ -256,6 +256,8 @@ pub struct ScanApp {
     /// Reading the selected page's text (Tesseract), and the text read, shown in a window.
     text_job: Option<Receiver<Result<String, String>>>,
     page_text: Option<String>,
+    /// Payment details found in that text, and their GiroCode once drawn.
+    page_payment: Option<(crate::payment::Payment, Option<egui::TextureHandle>)>,
     /// The PDFs saved, searchable (`archive`), where it is kept, and what is searched for.
     archive: crate::archive::Archive,
     archive_path: Option<PathBuf>,
@@ -375,6 +377,7 @@ impl ScanApp {
             details_open: false,
             text_job: None,
             page_text: None,
+            page_payment: None,
             button_watch: None,
             archive_path: screenshot_path
                 .is_none()
@@ -2218,6 +2221,7 @@ impl ScanApp {
             Ok(Ok(text)) => {
                 self.text_job = None;
                 self.status = t("Ready").into();
+                self.page_payment = crate::payment::find(&text).map(|payment| (payment, None));
                 self.page_text = Some(if text.is_empty() {
                     t("No text found on this page.").into()
                 } else {
@@ -2286,11 +2290,16 @@ impl ScanApp {
         let mut close = false;
         if let Some(text) = &mut self.page_text {
             let mut open = true;
+            let payment = &mut self.page_payment;
             egui::Window::new(t("Text on this page"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_size([460.0, 420.0])
                 .show(ctx, |ui| {
+                    if let Some((payment, code)) = payment {
+                        payment_ui(ui, payment, code);
+                        ui.separator();
+                    }
                     if ui.button(t("Copy all")).clicked() {
                         ui.ctx().copy_text(text.clone());
                     }
@@ -2312,6 +2321,7 @@ impl ScanApp {
         }
         if close {
             self.page_text = None;
+            self.page_payment = None;
         }
     }
 
@@ -4854,6 +4864,86 @@ fn status_pill(ui: &mut egui::Ui, color: Color32, background: Color32, text: &st
 
 fn wrapped_label(ui: &mut egui::Ui, text: RichText) {
     ui.add(egui::Label::new(text).wrap());
+}
+
+/// The payment details found on a page: each to copy, and the GiroCode for a banking app.
+fn payment_ui(
+    ui: &mut egui::Ui,
+    payment: &crate::payment::Payment,
+    code: &mut Option<egui::TextureHandle>,
+) {
+    ui.label(RichText::new(t("Payment details")).size(14.0).strong());
+    wrapped_label(
+        ui,
+        RichText::new(t(
+            "Read from the scan: check them against the paper before you pay.",
+        ))
+        .size(10.5)
+        .color(YELLOW),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            egui::Grid::new("payment")
+                .num_columns(3)
+                .spacing([10.0, 4.0])
+                .show(ui, |ui| {
+                    let amount = payment
+                        .amount
+                        .as_ref()
+                        .map(|a| format!("{} €", a.replace('.', ",")));
+                    for (label, value) in [
+                        (t("Payee"), payment.payee.clone()),
+                        ("IBAN", payment.iban.clone()),
+                        ("BIC", payment.bic.clone()),
+                        (t("Amount"), amount),
+                        (t("Reference"), payment.reference.clone()),
+                        (t("Due"), payment.due.clone()),
+                    ] {
+                        let Some(value) = value else {
+                            continue;
+                        };
+                        ui.label(RichText::new(label).size(11.0).color(MUTED));
+                        ui.label(RichText::new(&value).size(11.5));
+                        if ui
+                            .small_button(t("Copy"))
+                            .on_hover_text(tf!("Copy {}", label))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(value);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+        let Some(payload) = crate::payment::epc_payload(payment) else {
+            return;
+        };
+        let texture = code.get_or_insert_with(|| {
+            let (side, dark) = crate::payment::qr_pixels(&payload, 4).unwrap_or((1, vec![false]));
+            let pixels = dark
+                .iter()
+                .map(|&d| if d { Color32::BLACK } else { Color32::WHITE })
+                .collect();
+            ui.ctx().load_texture(
+                "girocode",
+                egui::ColorImage::new([side, side], pixels),
+                egui::TextureOptions::NEAREST,
+            )
+        });
+        ui.vertical(|ui| {
+            named(
+                ui.add(egui::Image::new(&*texture).fit_to_exact_size(Vec2::splat(150.0))),
+                egui::Role::Image,
+                t("GiroCode for your banking app"),
+            );
+            ui.label(
+                RichText::new(t("GiroCode: scan it with your banking app"))
+                    .size(10.0)
+                    .color(MUTED),
+            );
+        });
+    });
 }
 
 /// Something to know that is no error; true when it was dismissed.

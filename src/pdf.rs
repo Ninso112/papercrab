@@ -508,7 +508,7 @@ pub fn name_from_text(text: &str) -> Option<String> {
 
 /// The first date in the text, as `yyyy-mm-dd`: `12.03.2026`, `12/03/2026` (day first),
 /// `2026-03-12`, `12. März 2026`, `March 12, 2026`.
-fn date_in(text: &str) -> Option<String> {
+pub fn date_in(text: &str) -> Option<String> {
     const MONTHS: [&[&str]; 12] = [
         &["jan"],
         &["feb"],

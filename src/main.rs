@@ -12,6 +12,7 @@ mod image_ops;
 mod import;
 mod notify;
 mod outbox;
+mod payment;
 mod pdf;
 mod quality;
 mod scanner;
