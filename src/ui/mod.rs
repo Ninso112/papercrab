@@ -3866,7 +3866,7 @@ impl ScanApp {
                         ui.set_width((left_width - 32.0).max(0.0));
                         theme::section_title(ui, t("Language"), Some(t("Language of the app.")));
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             for (code, name) in crate::i18n::languages() {
                                 if choice_button(ui, name, self.config.language == code, true) && self.config.language != code {
                                     self.config.language = code.into();

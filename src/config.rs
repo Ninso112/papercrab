@@ -128,7 +128,7 @@ pub struct Config {
     /// A page with less ink than this, in percent of its area, counts as blank.
     #[serde(default = "default_blank_threshold")]
     pub blank_threshold_percent: f32,
-    /// UI language: "en" (default) or "de".
+    /// UI language: "en" (default), "de", "fr", "es" or "it".
     #[serde(default = "default_language")]
     pub language: String,
     /// Update channel: "stable" (default) or "nightly".

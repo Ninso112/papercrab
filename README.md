@@ -80,7 +80,7 @@ And for every day:
 - **Keyboard shortcuts** for scanning, saving, rotating, deleting and undo (listed in *Settings*), and **Ctrl+K** for a search over everything the app can do.
 - **The button on the scanner** can start a scan, on scanners whose driver reports it.
 - **Recent PDFs** in the sidebar: click to open one, or show its folder.
-- **English and German**, and [your language](TRANSLATING.md) is one file away.
+- **English, German, French, Spanish and Italian**, and [your language](TRANSLATING.md) is one file away.
 - **Updates itself**, on a stable or a nightly channel.
 
 Scanning, OCR and the scanner search run in the background, so the window never freezes.
@@ -216,7 +216,7 @@ Everything you change in the app is saved to `~/.config/papercrab/config.toml` (
 <summary>An example</summary>
 
 ```toml
-language = "en"            # "en" or "de"
+language = "en"            # "en", "de", "fr", "es" or "it"
 update_channel = "stable"  # "stable" or "nightly"
 check_updates = true
 network_scanners = false   # find AirScan/eSCL scanners directly (default: on, except on Linux)
