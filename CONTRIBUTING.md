@@ -45,6 +45,7 @@ src/
   i18n.rs          # texts: t("English") looked up in locales/<code>.toml
   image_ops.rs     # straighten, trim dark borders, brightness and contrast
   import.rs        # pages from image files and PDFs
+  selection.rs     # picking several pages (Ctrl+click, Shift+click)
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
   pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
@@ -59,7 +60,8 @@ src/
     wia.rs, wia.ps1  # Windows backend: WIA through PowerShell
     scan.rs        # scan thread, page loading
     interleave.rs  # two-pass duplex interleaving
-    blank.rs       # blank page heuristic
+    blank.rs       # blank page heuristic, splitting stacks at blank sheets
+    buttons.rs     # the scanner's own buttons (SANE hardware options)
   ui/              # egui/eframe GUI, theme, drawn icons
 locales/           # one file per language: English text = translation
 tests/fixtures/    # real scanimage -A outputs from several backends

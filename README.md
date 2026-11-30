@@ -50,15 +50,15 @@
   <tr>
     <td valign="top">
       <h4>Tidy pages</h4>
-      Tilted pages are straightened and dark scanner borders trimmed. Rotate, delete and reorder by drag &amp; drop, set brightness and contrast, and undo any of it. Blank pages can be left out automatically.
+      Tilted pages are straightened and dark scanner borders trimmed. Rotate, crop, delete and reorder pages, one or several at once, set brightness and contrast, and undo any of it. Blank pages can be left out automatically.
     </td>
     <td valign="top">
       <h4>Searchable PDFs</h4>
-      Pages keep their real size, so A4 stays A4. Black &amp; white is stored losslessly, color as JPEG, which keeps files small. OCR in your language makes them searchable.
+      Pages keep their real size, so A4 stays A4. OCR in your language makes them searchable, turns pages scanned upside down, and can name the file after the letter's date and sender. PDF/A for archives.
     </td>
     <td valign="top">
       <h4>Straight to Paperless</h4>
-      Save where you like, or drop the PDF into your Paperless-ngx consume folder. Existing files are never overwritten.
+      Save where you like, or drop the PDF into your Paperless-ngx consume folder. With <b>Scan and send</b>, one click takes a stack from the feeder to Paperless. Existing files are never overwritten.
     </td>
   </tr>
 </table>
@@ -68,6 +68,7 @@ And for every day:
 - **Profiles** bring back your scanner, source, mode and resolution in one click.
 - **Add files:** images and PDFs join the stack as pages, from the button or dropped on the window.
 - **Keyboard shortcuts** for scanning, saving, rotating, deleting and undo (listed in *Settings*).
+- **The button on the scanner** can start a scan, on scanners whose driver reports it.
 - **Recent PDFs** in the sidebar: click to open one, or show its folder.
 - **English and German**, and [your language](TRANSLATING.md) is one file away.
 - **Updates itself**, on a stable or a nightly channel.
@@ -104,7 +105,7 @@ On other distributions, install the tools yourself. On Arch Linux that is:
 
 ```sh
 sudo pacman -S sane sane-airscan                                          # scanning
-sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu   # optional: searchable PDFs
+sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu tesseract-data-osd   # optional: searchable PDFs
 sudo pacman -S poppler                                                    # optional: adding pages from PDFs
 ```
 
@@ -153,6 +154,8 @@ brew install ocrmypdf tesseract-lang   # optional: searchable PDFs
 2. **Check.** Look over the thumbnails, rotate or delete pages, and drag them into order. Straighten a page or adjust its brightness and contrast under the preview.
 3. **Save.** **Save as PDF**, or **Send to Paperless** to drop it into your consume folder.
 
+**All of it in one click:** **Scan and save** (or **Scan and send to Paperless**, when its folder is set) scans, makes the PDF and delivers it without stopping at step 2. With OCR and *Name PDFs after their content* on, the file is named after the date and the first line it finds, like `2026-03-12_Stadtwerke_Musterstadt_GmbH.pdf`.
+
 **Several documents in one go:** switch on *Start a new PDF at each blank sheet* (*Settings → Pages*) and put a blank sheet between the documents. Each becomes its own PDF, named `…-1.pdf`, `…-2.pdf` and so on. In duplex, both sides of the sheet have to be blank, so the empty back of a single-sided letter doesn't split it.
 
 Save the settings you use most as a **profile**, and make one the default so it's ready when the app opens. A profile finds its scanner by vendor and model, so it still works when the scanner is plugged into another port.
@@ -180,7 +183,7 @@ scanimage -d <device> -A   # what one scanner can do
 
 **Windows** uses the driver from the scanner's maker, through WIA.
 
-**Network scanners** that speak AirScan/eSCL (most network scanners and multifunction printers of the last ten years) are found on the network directly and need no driver. That is on by default on Windows and macOS, and can be switched on in *Settings → System* on Linux, where SANE's airscan backend usually does the same job.
+**Network scanners** that speak AirScan/eSCL (most network scanners and multifunction printers of the last ten years) are found on the network directly and need no driver. One that isn't found on its own, such as one in another part of the network, can be added by its address in *Settings → System*. That is on by default on Windows and macOS, and can be switched on in *Settings → System* on Linux, where SANE's airscan backend usually does the same job.
 
 Sources (flatbed, feeder, duplex feeder) and color modes are recognized from the scanner's own option names, so scanners nobody has tested work too. Everything else your scanner offers is under **Advanced options**. If yours is misread, [open an issue](https://github.com/Ninso112/papercrab/issues/new/choose) with the two outputs above: they can become a test, so the fix stays fixed.
 
@@ -255,6 +258,9 @@ Tests, the project's layout and how to send a change are in [Contributing to Pap
 
 - **Blank pages** are found by counting dark "ink" inside a 5 % margin. If it misjudges your paper, the thresholds are in [`src/scanner/blank.rs`](src/scanner/blank.rs).
 - **Straightening** corrects tilts of up to 6°. It looks for the angle at which the text lines run level, so it needs lines of text on the page; photos and nearly empty pages are left alone.
+- **Names from the content** take the first date and the first line of text that OCR reads. That is right for most letters and wrong for some; the name from the file name pattern is used when nothing is found.
+- **Turning pages the right way up** goes by the text on them, so it needs OCR and a few lines of text.
+- **The scanner's button** works where the SANE driver reports buttons as options (`scanimage -A` marks them `[hardware]`). Brother's drivers don't; Windows and network scanners aren't asked.
 - **Adding PDFs** draws their pages with `pdftoppm` (package `poppler` or `poppler-utils`) at the resolution set for scanning.
 - **Tested without paper, mostly.** Feeder stacks, an empty feeder and cancelling are tested against SANE's virtual scanner, option reading against real scanners' output, the Windows scanner bridge against Windows itself, and network scanning against a stand-in scanner. Scanning on Windows and macOS, and from a real AirScan/eSCL device, hasn't been tried with paper yet, so reports from your scanner are welcome.
 
