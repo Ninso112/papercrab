@@ -70,7 +70,7 @@ fi
 # Tools Papercrab runs, the OCR languages, and libraries the binary needs: what eframe loads
 # at run time (libxkbcommon-x11 on X11, OpenGL) isn't in ldd's list, so ask ldconfig.
 missing=""
-for tool in scanimage ocrmypdf pdftoppm; do
+for tool in scanimage ocrmypdf pdftoppm qpdf; do
     command -v "$tool" >/dev/null || missing="$missing$tool "
 done
 langs=$(tesseract --list-langs 2>/dev/null || true)
@@ -89,9 +89,9 @@ if [ -n "$missing" ]; then
     echo "Papercrab needs these, which aren't installed: $missing"
     installed=1
     if command -v pacman >/dev/null; then
-        $sudo pacman -S --needed --noconfirm sane sane-airscan ocrmypdf tesseract tesseract-data-eng tesseract-data-deu tesseract-data-osd poppler libxkbcommon-x11 libglvnd mesa || installed=0
+        $sudo pacman -S --needed --noconfirm sane sane-airscan ocrmypdf tesseract tesseract-data-eng tesseract-data-deu tesseract-data-osd poppler qpdf libxkbcommon-x11 libglvnd mesa || installed=0
     elif command -v apt-get >/dev/null; then
-        $sudo apt-get install -y sane-utils sane-airscan ocrmypdf tesseract-ocr-eng tesseract-ocr-deu poppler-utils libxkbcommon-x11-0 libegl1 libgl1 || installed=0
+        $sudo apt-get install -y sane-utils sane-airscan ocrmypdf tesseract-ocr-eng tesseract-ocr-deu poppler-utils qpdf libxkbcommon-x11-0 libegl1 libgl1 || installed=0
     else
         installed=0
     fi

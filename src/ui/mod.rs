@@ -149,6 +149,8 @@ enum Delivery {
     Paperless(PathBuf),
     /// The target folder, under the name from the file name pattern (or the content).
     Folder(PathBuf),
+    /// Image files instead of a PDF, one per page, in the format of this file's extension.
+    Images(PathBuf),
 }
 
 pub struct ScanApp {
@@ -193,6 +195,15 @@ pub struct ScanApp {
     crop: Option<(u64, Option<[f32; 4]>)>,
     /// Watching the selected scanner's buttons, and whose they are (the device's name).
     button_watch: Option<(String, crate::scanner::buttons::Watch)>,
+    /// The document's title, keywords and password, for the next PDF (Details window).
+    doc_title: String,
+    doc_keywords: String,
+    /// Kept for this run of the app only, never saved.
+    doc_password: String,
+    details_open: bool,
+    /// Reading the selected page's text (Tesseract), and the text read, shown in a window.
+    text_job: Option<Receiver<Result<String, String>>>,
+    page_text: Option<String>,
     /// The address being typed in Settings to add a network scanner.
     new_address: String,
     /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
@@ -273,6 +284,12 @@ impl ScanApp {
             adjusting: false,
             quick: false,
             crop: None,
+            doc_title: String::new(),
+            doc_keywords: String::new(),
+            doc_password: String::new(),
+            details_open: false,
+            text_job: None,
+            page_text: None,
             button_watch: None,
             new_address: String::new(),
             clear_after_pdf: false,
@@ -1155,6 +1172,10 @@ impl ScanApp {
         options.want_text = self.config.name_from_content
             && options.ocr_enabled
             && !matches!(delivery, Delivery::File(_));
+        // Paperless can't read a protected PDF.
+        if matches!(delivery, Delivery::Paperless(_)) {
+            options.password = None;
+        }
         let job_dir = self
             .temp_root
             .join(format!("pdf-{}", chrono::Utc::now().timestamp_millis()));
@@ -1166,6 +1187,27 @@ impl ScanApp {
         self.pdf_job = Some(spawn_job(move || {
             let result = (|| {
                 std::fs::create_dir_all(&job_dir).map_err(|e| e.to_string())?;
+                if let Delivery::Images(output) = &delivery {
+                    // Every page of the stack, whichever document it would go to.
+                    let pages: Vec<_> = documents
+                        .iter()
+                        .flatten()
+                        .map(|(image, dpi, brightness, contrast)| {
+                            (
+                                crate::image_ops::adjust(image, *brightness, *contrast),
+                                *dpi,
+                            )
+                        })
+                        .collect();
+                    let files = pdf::export_images(&pages, output, options.quality)
+                        .map_err(|e| e.to_string())?;
+                    let message = tf!(
+                        "{} image(s) saved, the first: {}",
+                        files.len(),
+                        files[0].display()
+                    );
+                    return Ok((message, files));
+                }
                 let count = documents.len();
                 let mut files = Vec::with_capacity(count);
                 for (n, document) in documents.iter().enumerate() {
@@ -1198,6 +1240,7 @@ impl ScanApp {
                         Delivery::Paperless(dir) | Delivery::Folder(dir) => {
                             pdf::send_to_paperless(&pdf_path, dir).map_err(|e| e.to_string())?
                         }
+                        Delivery::Images(_) => unreachable!("handled above"),
                     });
                 }
                 let message = match (&delivery, files.as_slice()) {
@@ -1209,6 +1252,7 @@ impl ScanApp {
                         files.len(),
                         files[0].display()
                     ),
+                    (Delivery::Images(_), _) => unreachable!("handled above"),
                     (Delivery::Paperless(_), [file]) => {
                         tf!("Sent to Paperless: {}", file.display())
                     }
@@ -1231,6 +1275,9 @@ impl ScanApp {
             Ok(Ok((message, files))) => {
                 self.pdf_job = None;
                 self.status = message;
+                // Title and keywords were this document's; the password stays for the next.
+                self.doc_title.clear();
+                self.doc_keywords.clear();
                 self.config.remember_files(&files);
                 if let Err(error) = self.config.save() {
                     self.error = Some(error.to_string());
@@ -1261,7 +1308,10 @@ impl ScanApp {
         PdfOptions {
             ocr_enabled: self.ocr_enabled,
             ocr_language: self.ocr_language.clone(),
-            title: None,
+            title: Some(self.doc_title.clone()),
+            author: Some(self.config.pdf_author.clone()),
+            keywords: Some(self.doc_keywords.clone()),
+            password: Some(self.doc_password.clone()),
             quality: self.config.pdf_quality,
             pdfa: self.config.pdfa,
             rotate_pages: self.config.rotate_pages,
@@ -1296,6 +1346,158 @@ impl ScanApp {
             output.set_extension("pdf");
         }
         self.start_pdf_job(suggested, Delivery::File(output));
+    }
+
+    /// Asks where, and saves the pages as image files (PNG, JPEG or TIFF by the name's ending).
+    fn save_images_dialog(&mut self) {
+        self.error = None;
+        if self.pdf_job.is_some() {
+            return;
+        }
+        if let Err(error) = self.pdf_documents().map(|_| ()) {
+            self.error = Some(error);
+            return;
+        }
+        let suggested = PathBuf::from(self.config.filename_for_now()).with_extension("png");
+        let dir = self
+            .target_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let Some(mut output) = rfd::FileDialog::new()
+            .set_title(t("Save pages as images"))
+            .set_directory(&dir)
+            .set_file_name(suggested.to_string_lossy())
+            .add_filter("PNG", &["png"])
+            .add_filter("JPEG", &["jpg", "jpeg"])
+            .add_filter("TIFF", &["tif", "tiff"])
+            .save_file()
+        else {
+            return;
+        };
+        let known = output.extension().is_some_and(|e| {
+            ["png", "jpg", "jpeg", "tif", "tiff"]
+                .iter()
+                .any(|known| e.eq_ignore_ascii_case(known))
+        });
+        if !known {
+            output.set_extension("png");
+        }
+        self.start_pdf_job(self.config.filename_for_now(), Delivery::Images(output));
+    }
+
+    /// Reads the selected page's text in the background (as it looks with its brightness and
+    /// contrast) and shows it in a window.
+    fn read_page_text(&mut self) {
+        let Some(page) = self.selected_page.and_then(|i| self.pages.get(i)) else {
+            return;
+        };
+        if self.text_job.is_some() {
+            return;
+        }
+        let (image, brightness, contrast) = (page.image.clone(), page.brightness, page.contrast);
+        let language = self.ocr_language.clone();
+        self.status = t("Reading the page's text…").into();
+        self.text_job = Some(spawn_job(move || {
+            let page = crate::image_ops::adjust(&image, brightness, contrast);
+            pdf::read_text(&page, &language).map_err(|e| e.to_string())
+        }));
+    }
+
+    fn poll_text_job(&mut self) {
+        let Some(rx) = &self.text_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(text)) => {
+                self.text_job = None;
+                self.status = t("Ready").into();
+                self.page_text = Some(if text.is_empty() {
+                    t("No text found on this page.").into()
+                } else {
+                    text
+                });
+            }
+            Ok(Err(error)) => {
+                self.text_job = None;
+                self.error = Some(error);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.text_job = None,
+        }
+    }
+
+    /// The windows over the main view: the document's details and a page's text.
+    fn windows_ui(&mut self, ctx: &egui::Context) {
+        let mut open = self.details_open;
+        egui::Window::new(t("Document details"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("details").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label(t("Title"));
+                    ui.add(egui::TextEdit::singleline(&mut self.doc_title).desired_width(240.0));
+                    ui.end_row();
+                    ui.label(t("Keywords"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.doc_keywords)
+                            .desired_width(240.0)
+                            .hint_text(t("invoice, 2026")),
+                    );
+                    ui.end_row();
+                    ui.label(t("Author"));
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut self.config.pdf_author).desired_width(240.0))
+                        .lost_focus()
+                    {
+                        let _ = self.config.save();
+                    }
+                    ui.end_row();
+                    ui.label(t("Password"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.doc_password)
+                            .password(true)
+                            .desired_width(240.0),
+                    );
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+                wrapped_label(
+                    ui,
+                    RichText::new(t("Title and keywords go into the next PDF's properties and are cleared after it. The author is remembered. A password protects the PDFs you save until you close the app or clear it; PDFs sent to Paperless are never protected, and it is never stored."))
+                        .size(10.5)
+                        .color(MUTED),
+                );
+            });
+        self.details_open = open;
+
+        let mut close = false;
+        if let Some(text) = &mut self.page_text {
+            let mut open = true;
+            egui::Window::new(t("Text on this page"))
+                .open(&mut open)
+                .collapsible(false)
+                .default_size([460.0, 420.0])
+                .show(ctx, |ui| {
+                    if ui.button(t("Copy all")).clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        // Editable so it can be selected and copied in parts; changes go nowhere.
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(16),
+                        );
+                    });
+                });
+            close = !open;
+        }
+        if close {
+            self.page_text = None;
+        }
     }
 
     fn send_to_paperless(&mut self) {
@@ -1594,6 +1796,7 @@ impl ScanApp {
             || self.loader.is_some()
             || self.pdf_job.is_some()
             || self.import_job.is_some()
+            || self.text_job.is_some()
     }
 }
 
@@ -1605,6 +1808,7 @@ impl eframe::App for ScanApp {
         self.poll_pdf_job();
         self.poll_update();
         self.poll_import();
+        self.poll_text_job();
         self.poll_scan_button(&ctx);
         self.handle_shortcuts(&ctx);
         // Files dropped on the window join the stack.
@@ -1673,6 +1877,7 @@ impl eframe::App for ScanApp {
                 );
             });
 
+        self.windows_ui(&ctx);
         self.handle_screenshot(&ctx);
     }
 }
@@ -2404,6 +2609,13 @@ impl ScanApp {
             .clicked()
         {
             self.straighten_selected();
+        }
+        if ui
+            .add_enabled(self.text_job.is_none(), egui::Button::new(small(t("Text"))))
+            .on_hover_text(t("Read the text on this page, to look at or copy"))
+            .clicked()
+        {
+            self.read_page_text();
         }
         match self.crop {
             None => {
@@ -3348,6 +3560,9 @@ impl ScanApp {
                     if self.ocr_enabled {
                         status_pill(ui, MINT, MINT_DARK, t("OCR on"));
                     }
+                    if !self.doc_password.is_empty() {
+                        status_pill(ui, YELLOW, CARD_HIGH, t("Password"));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -3368,6 +3583,23 @@ impl ScanApp {
                             .clicked()
                         {
                             self.save_pdf_dialog();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.pages.is_empty() && self.pdf_job.is_none(),
+                                theme::secondary(t("Save as images")),
+                            )
+                            .on_hover_text(t("One PNG, JPEG or TIFF file per page"))
+                            .clicked()
+                        {
+                            self.save_images_dialog();
+                        }
+                        if ui
+                            .add(theme::secondary(t("Details…")))
+                            .on_hover_text(t("Title, keywords, author and password of the PDF"))
+                            .clicked()
+                        {
+                            self.details_open = true;
                         }
                     });
                 });

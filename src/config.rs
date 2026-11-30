@@ -72,6 +72,9 @@ pub struct Config {
     /// Leerseiten automatisch entfernen.
     #[serde(default)]
     pub remove_blank_pages: bool,
+    /// The author written into every PDF's properties.
+    #[serde(default)]
+    pub pdf_author: String,
     /// How strongly color and grayscale pages are compressed in the PDF.
     #[serde(default)]
     pub pdf_quality: crate::pdf::Quality,
@@ -157,6 +160,7 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
+            pdf_author: String::new(),
             pdf_quality: Default::default(),
             pdfa: false,
             rotate_pages: false,

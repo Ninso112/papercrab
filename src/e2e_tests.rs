@@ -267,3 +267,66 @@ fn ocr_turns_names_and_archives_a_letter() {
     assert!(pdf_bytes(&out).windows(6).any(|w| w == b"pdfaid"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Properties and password through the real tools: pdfinfo reads title, author and keywords
+/// (also after ocrmypdf rewrote the file), and qpdf opens the protected PDF only with the
+/// password. And Tesseract reads a page's text.
+#[test]
+#[ignore = "needs ocrmypdf, qpdf, pdfinfo and tesseract with German"]
+fn properties_password_and_text_with_the_real_tools() {
+    let dir = make_temp_dir().unwrap();
+    let letter = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/letter_de.png"
+    ))
+    .unwrap();
+    let pages = vec![(letter.clone(), 150)];
+    let run = |program: &str, args: &[&str]| {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    for ocr in [false, true] {
+        let opts = PdfOptions {
+            ocr_enabled: ocr,
+            ocr_language: "deu".into(),
+            title: Some("Rechnung März".into()),
+            author: Some("Jörg Müller".into()),
+            keywords: Some("Strom, 2026".into()),
+            ..Default::default()
+        };
+        let out = dir.join(format!("props-{ocr}.pdf"));
+        create_pdf(&pages, &out, &opts).unwrap();
+        let (ok, info) = run("pdfinfo", &[out.to_str().unwrap()]);
+        assert!(ok, "pdfinfo, ocr {ocr}");
+        for expected in ["Rechnung März", "Jörg Müller", "Strom, 2026"] {
+            assert!(
+                info.contains(expected),
+                "ocr {ocr}: {expected} not in\n{info}"
+            );
+        }
+    }
+
+    let protected = dir.join("protected.pdf");
+    let opts = PdfOptions {
+        password: Some("geheim 123".into()),
+        ..Default::default()
+    };
+    create_pdf(&pages, &protected, &opts).unwrap();
+    let path = protected.to_str().unwrap();
+    assert!(
+        !run("qpdf", &["--check", path]).0,
+        "opens without the password"
+    );
+    assert!(run("qpdf", &["--password=geheim 123", "--check", path]).0);
+
+    let text = crate::pdf::read_text(&letter, "deu").unwrap();
+    assert!(text.contains("Stadtwerke Musterstadt"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
