@@ -376,33 +376,32 @@ pub fn create_pdf(
     Ok(text)
 }
 
-/// Protects the PDF with a password (AES-256), in place. The password goes to qpdf in a file
-/// only this user can read, not on the command line, where other programs could see it.
+/// Protects the PDF with a password (AES-256), in place. The password goes to qpdf in a job
+/// file only this user can read, not on the command line, where other programs could see it.
 fn encrypt(pdf: &Path, password: &str) -> Result<(), PdfError> {
-    if password.contains(['\n', '\r']) {
-        return Err(PdfError::Other(
-            "the password has a line break in it".into(),
-        ));
-    }
     let dir = crate::scanner::scan::make_temp_dir()?;
     let result = (|| {
-        let args = dir.join("args");
+        let job = dir.join("job.json");
         let protected = dir.join("protected.pdf");
+        // qpdf's job format (`qpdf --job-json-help`), the same in every version since 10.6.
+        let description = serde_json::json!({
+            "inputFile": pdf,
+            "outputFile": protected,
+            "encrypt": {
+                "userPassword": password,
+                "ownerPassword": password,
+                "256bit": {},
+            },
+        });
         {
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            // One argument per line.
-            write!(
-                options.open(&args)?,
-                "--encrypt\n{password}\n{password}\n256\n--\n{}\n{}\n",
-                pdf.display(),
-                protected.display()
-            )?;
+            write!(options.open(&job)?, "{description}")?;
         }
         let out = crate::command("qpdf")
-            .arg(format!("@{}", args.display()))
+            .arg(format!("--job-json-file={}", job.display()))
             .output()?;
         // qpdf exits with 3 for warnings; the file is written then too.
         if !protected.is_file() {
