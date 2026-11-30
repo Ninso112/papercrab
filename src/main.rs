@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod i18n;
+mod archive;
 mod config;
 mod error;
 mod image_ops;

@@ -8,6 +8,7 @@ pub enum Icon {
     Pages,
     Profiles,
     Settings,
+    Archive,
     Refresh,
     RotateLeft,
     RotateRight,
@@ -230,6 +231,18 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
                     Pos2::new(c.x + s * 0.10, c.y + s * 0.22),
                 ],
                 thin,
+            );
+        }
+        Icon::Archive => {
+            // A magnifier: a ring and its handle.
+            let ring = c - Vec2::new(s * 0.07, s * 0.07);
+            p.circle_stroke(ring, s * 0.22, stroke);
+            p.line_segment(
+                [
+                    ring + Vec2::new(s * 0.16, s * 0.16),
+                    ring + Vec2::new(s * 0.35, s * 0.35),
+                ],
+                stroke,
             );
         }
         Icon::Warning => {

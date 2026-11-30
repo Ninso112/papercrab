@@ -61,6 +61,7 @@ enum View {
     Scan,
     Pages,
     Profiles,
+    Archive,
     Settings,
 }
 
@@ -70,6 +71,7 @@ impl View {
             Self::Scan => t("Capture a new stack"),
             Self::Pages => t("Review and arrange pages"),
             Self::Profiles => t("Scan profiles"),
+            Self::Archive => t("Archive"),
             Self::Settings => t("Settings"),
         }
     }
@@ -79,6 +81,7 @@ impl View {
             Self::Scan => t("Pick a scanner, load the stack and go."),
             Self::Pages => t("Rotate, delete or reorder by drag & drop."),
             Self::Profiles => t("Save favourite setups and reuse them."),
+            Self::Archive => t("Every PDF you saved, searchable by its text."),
             Self::Settings => t("PDF, OCR, Paperless, language and advanced scanner options."),
         }
     }
@@ -143,7 +146,20 @@ type SessionKey = (Vec<(u64, usize, i32, i32)>, Option<usize>, bool);
 type PdfPage = (Arc<image::DynamicImage>, u32, i32, i32);
 
 /// A finished PDF job: the status message and the files written, or the error.
-type PdfResult = Result<(String, Vec<PathBuf>), String>;
+type PdfResult = Result<PdfDone, String>;
+
+/// Existing PDFs read for the archive: each one's path, date and text, and what failed.
+type ArchiveAdded = (Vec<(PathBuf, i64, String)>, Vec<String>);
+
+/// A finished PDF job.
+struct PdfDone {
+    message: String,
+    /// Every file written or sent.
+    files: Vec<PathBuf>,
+    /// The PDFs the user keeps (saved to a file or the target folder), with their text, for
+    /// the archive.
+    kept: Vec<(PathBuf, String)>,
+}
 
 /// Where a finished PDF goes.
 enum Delivery {
@@ -235,6 +251,12 @@ pub struct ScanApp {
     /// Reading the selected page's text (Tesseract), and the text read, shown in a window.
     text_job: Option<Receiver<Result<String, String>>>,
     page_text: Option<String>,
+    /// The PDFs saved, searchable (`archive`), where it is kept, and what is searched for.
+    archive: crate::archive::Archive,
+    archive_path: Option<PathBuf>,
+    archive_query: String,
+    /// Reading existing PDFs into the archive: their path, date and text, and what failed.
+    archive_job: Option<Receiver<ArchiveAdded>>,
     /// How many copies the copier and Print make.
     copies: u32,
     /// The printers CUPS knows and its default, read at the start.
@@ -337,6 +359,13 @@ impl ScanApp {
             text_job: None,
             page_text: None,
             button_watch: None,
+            archive_path: screenshot_path
+                .is_none()
+                .then(crate::archive::default_path)
+                .flatten(),
+            archive: Default::default(),
+            archive_query: String::new(),
+            archive_job: None,
             copies: 1,
             printers: if crate::outbox::CAN_PRINT && screenshot_path.is_none() {
                 crate::outbox::printers()
@@ -372,6 +401,9 @@ impl ScanApp {
             logo: None,
         };
         app.reload_devices();
+        if let Some(path) = &app.archive_path {
+            app.archive = crate::archive::Archive::load(path);
+        }
         if app.screenshot_path.is_none() {
             if let Some(dir) = crate::session::default_dir() {
                 let from = dir.clone();
@@ -1451,10 +1483,11 @@ impl ScanApp {
             }
         };
         let mut options = self.pdf_options();
-        // A name from the content only where no name was picked by hand.
-        options.want_text = self.config.name_from_content
-            && options.ocr_enabled
-            && !matches!(delivery, Delivery::File(_));
+        // The recognized text goes into the archive; a name from it only where no name was
+        // picked by hand.
+        options.want_text = options.ocr_enabled;
+        let name_from_content =
+            self.config.name_from_content && !matches!(delivery, Delivery::File(_));
         // Paperless can't read a protected PDF.
         if matches!(delivery, Delivery::Paperless(_)) {
             options.password = None;
@@ -1493,10 +1526,15 @@ impl ScanApp {
                         files.len(),
                         files[0].display()
                     );
-                    return Ok((message, files));
+                    return Ok(PdfDone {
+                        message,
+                        files,
+                        kept: Vec::new(),
+                    });
                 }
                 let count = documents.len();
                 let mut files = Vec::with_capacity(count);
+                let mut kept = Vec::new();
                 for (n, document) in documents.iter().enumerate() {
                     let number = (count > 1).then_some(n + 1);
                     let pages: Vec<_> = document
@@ -1511,7 +1549,8 @@ impl ScanApp {
                     let mut pdf_path = pdf::numbered(&job_dir.join(&output_name), number);
                     let text =
                         pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
-                    if let Some(name) = text.as_deref().and_then(pdf::name_from_text) {
+                    let content_name = text.as_deref().filter(|_| name_from_content);
+                    if let Some(name) = content_name.and_then(pdf::name_from_text) {
                         let named = job_dir.join(name);
                         std::fs::rename(&pdf_path, &named).map_err(|e| e.to_string())?;
                         pdf_path = named;
@@ -1537,6 +1576,10 @@ impl ScanApp {
                         }
                         Delivery::Images(_) => unreachable!("handled above"),
                     });
+                    if matches!(delivery, Delivery::File(_) | Delivery::Folder(_)) {
+                        let file = files.last().expect("just added").clone();
+                        kept.push((file, text.unwrap_or_default()));
+                    }
                 }
                 let message = match (&delivery, files.as_slice()) {
                     (Delivery::File(_) | Delivery::Folder(_), [file]) => {
@@ -1564,7 +1607,11 @@ impl ScanApp {
                         tf!("{} PDFs sent to Paperless.", files.len())
                     }
                 };
-                Ok((message, files))
+                Ok(PdfDone {
+                    message,
+                    files,
+                    kept,
+                })
             })();
             let _ = std::fs::remove_dir_all(&job_dir);
             result
@@ -1576,9 +1623,20 @@ impl ScanApp {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok((message, files))) => {
+            Ok(Ok(PdfDone {
+                message,
+                files,
+                kept,
+            })) => {
                 self.pdf_job = None;
                 self.status = message;
+                if !kept.is_empty() {
+                    let now = chrono::Utc::now().timestamp();
+                    for (path, text) in kept {
+                        self.archive.add(path, now, &text);
+                    }
+                    self.save_archive();
+                }
                 self.unsaved = false;
                 // Title and keywords were this document's; the password stays for the next.
                 self.doc_title.clear();
@@ -1654,6 +1712,204 @@ impl ScanApp {
             output.set_extension("pdf");
         }
         self.start_pdf_job(suggested, Delivery::File(output));
+    }
+
+    fn save_archive(&mut self) {
+        if let Some(path) = &self.archive_path {
+            if let Err(error) = self.archive.save(path) {
+                self.error = Some(format!("{}: {error}", path.display()));
+            }
+        }
+    }
+
+    /// Asks for a folder and adds the PDFs in it (and the folders in it) to the archive, with
+    /// their text.
+    fn add_folder_to_archive(&mut self) {
+        if self.archive_job.is_some() {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new().set_title(t("Add PDFs from a folder"));
+        if let Some(dir) = &self.target_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(dir) = dialog.pick_folder() else {
+            return;
+        };
+        let known: Vec<PathBuf> = self
+            .archive
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        self.status = t("Reading PDFs for the archive…").into();
+        self.archive_job = Some(spawn_job(move || {
+            let mut added = Vec::new();
+            let mut failed = Vec::new();
+            for pdf in crate::archive::pdfs_in(&dir) {
+                if known.contains(&pdf) {
+                    continue;
+                }
+                match crate::archive::pdf_text(&pdf) {
+                    Ok(text) => added.push((pdf.clone(), crate::archive::modified(&pdf), text)),
+                    Err(error) => failed.push(format!("{}: {error}", pdf.display())),
+                }
+            }
+            (added, failed)
+        }));
+    }
+
+    fn poll_archive_job(&mut self) {
+        let Some(rx) = &self.archive_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((mut added, failed)) => {
+                self.archive_job = None;
+                // Oldest first, so the newest end up at the top.
+                added.sort_by_key(|(_, saved, _)| *saved);
+                let count = added.len();
+                for (path, saved, text) in added {
+                    self.archive.add(path, saved, &text);
+                }
+                self.save_archive();
+                self.status = tf!("{} PDF(s) added to the archive.", count);
+                if !failed.is_empty() {
+                    self.error = Some(tf!(
+                        "{} PDF(s) could not be read: {}",
+                        failed.len(),
+                        failed.join("; ")
+                    ));
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.archive_job = None,
+        }
+    }
+
+    fn archive_view(&mut self, ui: &mut egui::Ui, height: f32) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_height((height - 32.0).max(0.0));
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.archive_query)
+                        .desired_width((ui.available_width() - 200.0).max(160.0))
+                        .hint_text(t("Search names and text, e.g. invoice 2026")),
+                );
+                named(field, egui::Role::SearchInput, t("Search the archive"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(self.archive_job.is_none(), theme::secondary(t("Add a folder…")))
+                        .on_hover_text(t("Adds the PDFs in a folder, and the folders in it, with their text (needs pdftotext)."))
+                        .clicked()
+                    {
+                        self.add_folder_to_archive();
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            let hits = self.archive.search(&self.archive_query);
+            ui.label(
+                RichText::new(tf!("{} of {} document(s)", hits.len(), self.archive.entries.len()))
+                    .size(10.5)
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            if self.archive.entries.is_empty() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| {
+                    icons::show(ui, Icon::Archive, 42.0, FAINT);
+                    ui.label(RichText::new(t("No documents yet")).size(15.0).strong());
+                    wrapped_label(
+                        ui,
+                        RichText::new(t("PDFs you save land here, with their text when OCR is on. Add the PDFs you already have with “Add a folder…”."))
+                            .color(MUTED),
+                    );
+                });
+                return;
+            }
+            let mut open = None;
+            let mut forget = None;
+            egui::ScrollArea::vertical()
+                .id_salt("archive")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for hit in &hits {
+                        let entry = &self.archive.entries[hit.index];
+                        let there = entry.path.exists();
+                        let name = entry
+                            .path
+                            .file_name()
+                            .unwrap_or(entry.path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned();
+                        let date = chrono::DateTime::from_timestamp(entry.saved, 0)
+                            .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                            .unwrap_or_default();
+                        let row = Frame::new()
+                            .fill(INPUT)
+                            .stroke(Stroke::new(1.0, BORDER_SOFT))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&name)
+                                            .strong()
+                                            .color(if there { TEXT } else { FAINT }),
+                                    );
+                                    ui.label(RichText::new(&date).size(10.5).color(MUTED));
+                                    if !there {
+                                        ui.label(RichText::new(t("moved or deleted")).size(10.5).color(YELLOW));
+                                    }
+                                });
+                                if !hit.snippet.is_empty() {
+                                    ui.label(RichText::new(&hit.snippet).size(11.0).color(MUTED));
+                                }
+                                ui.label(
+                                    RichText::new(entry.path.parent().map(|p| p.display().to_string()).unwrap_or_default())
+                                        .size(10.0)
+                                        .color(FAINT),
+                                );
+                            })
+                            .response;
+                        let row = ui
+                            .interact(row.rect, Id::unique(("archive-row", &entry.path)), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {date}")));
+                        if row.clicked() {
+                            open = Some(entry.path.clone());
+                        }
+                        row.context_menu(|ui| {
+                            if ui.button(t("Open")).clicked() {
+                                open = Some(entry.path.clone());
+                                ui.close();
+                            }
+                            if ui.button(t("Show in folder")).clicked() {
+                                open = entry.path.parent().map(std::path::Path::to_path_buf);
+                                ui.close();
+                            }
+                            if ui.button(t("Remove from the archive")).clicked() {
+                                forget = Some(entry.path.clone());
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            if let Some(path) = open {
+                if !path.exists() {
+                    self.error = Some(tf!("{} is no longer there.", path.display()));
+                } else if let Err(error) = crate::open_in_system(&path) {
+                    self.error = Some(format!("{}: {error}", path.display()));
+                }
+            }
+            if let Some(path) = forget {
+                self.archive.remove(&path);
+                self.save_archive();
+            }
+        });
     }
 
     /// Prints the stack: one PDF per document, on the printer chosen in Settings.
@@ -2117,7 +2373,8 @@ impl ScanApp {
                 (Key::Num1, View::Scan),
                 (Key::Num2, View::Pages),
                 (Key::Num3, View::Profiles),
-                (Key::Num4, View::Settings),
+                (Key::Num4, View::Archive),
+                (Key::Num5, View::Settings),
             ] {
                 if pressed(cmd, key) {
                     self.view = view;
@@ -2132,6 +2389,7 @@ impl ScanApp {
             || self.pdf_job.is_some()
             || self.import_job.is_some()
             || self.text_job.is_some()
+            || self.archive_job.is_some()
     }
 }
 
@@ -2144,6 +2402,7 @@ impl eframe::App for ScanApp {
         self.poll_update();
         self.poll_import();
         self.poll_text_job();
+        self.poll_archive_job();
         self.poll_session();
         self.sync_session();
         self.handle_close(&ctx);
@@ -2205,6 +2464,7 @@ impl eframe::App for ScanApp {
                         View::Scan => self.scan_view(ui, body_height),
                         View::Pages => self.pages_view(ui, body_height),
                         View::Profiles => self.profiles_view(ui, body_height),
+                        View::Archive => self.archive_view(ui, body_height),
                         View::Settings => self.settings_view(ui, body_height),
                     },
                 );
@@ -2251,6 +2511,7 @@ impl ScanApp {
             (View::Scan, Icon::Scan, t("Scan")),
             (View::Pages, Icon::Pages, t("Pages")),
             (View::Profiles, Icon::Profiles, t("Profiles")),
+            (View::Archive, Icon::Archive, t("Archive")),
             (View::Settings, Icon::Settings, t("Settings")),
         ] {
             nav_button(ui, icon, label, self.view == view, || self.view = view);
@@ -3806,7 +4067,7 @@ impl ScanApp {
                             (format!("R / {shift}+R"), t("Rotate page")),
                             (t("Del").to_string(), t("Delete page")),
                             (format!("{ctrl}+Z / {ctrl}+Y"), t("Undo / redo")),
-                            (format!("{ctrl}+1 … 4"), t("Switch section")),
+                            (format!("{ctrl}+1 … 5"), t("Switch section")),
                             ("F5".to_string(), t("Reload scanners")),
                         ] {
                             summary_row(ui, action, &keys);
@@ -4528,6 +4789,7 @@ mod accessibility {
             dpi: 100,
         };
         app.on_scan_finished(PendingScan::None, vec![page(30), page(250)]);
+        app.archive.add("/scans/invoice.pdf".into(), 0, "Invoice 2026");
         let mut frame = eframe::Frame::_new_kittest();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -4537,7 +4799,13 @@ mod accessibility {
             ..Default::default()
         };
         let mut unnamed = Vec::new();
-        for view in [View::Scan, View::Pages, View::Profiles, View::Settings] {
+        for view in [
+            View::Scan,
+            View::Pages,
+            View::Profiles,
+            View::Archive,
+            View::Settings,
+        ] {
             app.view = view;
             // A couple of frames: layouts settle in the second.
             let mut output = None;
