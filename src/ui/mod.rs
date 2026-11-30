@@ -181,6 +181,8 @@ enum Delivery {
     Print(Option<String>, u32),
     /// A new message in the mail program, the PDFs kept in this folder for it.
     Mail(PathBuf),
+    /// Over this PDF, which was opened to be edited (all pages, one document).
+    Replace(PathBuf),
 }
 
 pub struct ScanApp {
@@ -275,6 +277,10 @@ pub struct ScanApp {
     archive_ocr: Option<(Receiver<ArchiveOcrResult>, usize, usize)>,
     /// Something to know that is no error (an info banner above the view).
     notice: Option<String>,
+    /// The archive section's own state (`archive`).
+    archive_ui: archive::ArchiveUi,
+    /// The PDF whose pages are in the stack to be edited, saved back over it.
+    editing: Option<PathBuf>,
     /// Whether the window has the focus; notifications only come when it hasn't.
     focused: bool,
     /// How many copies the copier and Print make.
@@ -387,6 +393,8 @@ impl ScanApp {
             archive: Default::default(),
             archive_query: String::new(),
             archive_job: None,
+            archive_ui: Default::default(),
+            editing: None,
             archive_duplicates: None,
             archive_only_duplicates: false,
             archive_ocr_ask: false,
@@ -564,6 +572,57 @@ impl ScanApp {
         }
         if let Some(writer) = self.session.take() {
             writer.finish();
+        }
+    }
+
+    /// While a document from the archive is being edited: which one, saving it back, or
+    /// stopping.
+    fn editing_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.editing.clone() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut save = false;
+        let mut stop = false;
+        Frame::new()
+            .fill(ACCENT_DARK)
+            .stroke(Stroke::new(1.0, ACCENT))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(tf!("Editing {}", name)).size(12.0).strong());
+                        ui.label(
+                            RichText::new(t("Saving puts the pages back as images; with OCR on, the text is read again."))
+                                .size(10.5)
+                                .color(MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(theme::secondary(t("Stop editing"))).clicked() {
+                            stop = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.pages.is_empty() && self.pdf_job.is_none() && self.import_job.is_none(),
+                                theme::primary(&tf!("Save to {}", name)),
+                            )
+                            .clicked()
+                        {
+                            save = true;
+                        }
+                    });
+                });
+            });
+        ui.add_space(12.0);
+        if save {
+            self.start_pdf_job(name, Delivery::Replace(path));
+        } else if stop {
+            self.editing = None;
         }
     }
 
@@ -1537,6 +1596,10 @@ impl ScanApp {
     /// the file name; several documents get -1, -2, … added.
     fn start_pdf_job(&mut self, output_name: String, delivery: Delivery) {
         let documents = match self.pdf_documents() {
+            // Saved back over the document that was opened: one PDF with every page.
+            Ok(documents) if matches!(delivery, Delivery::Replace(_)) => {
+                vec![documents.into_iter().flatten().collect()]
+            }
             Ok(documents) => documents,
             Err(error) => {
                 self.error = Some(error);
@@ -1635,9 +1698,23 @@ impl ScanApp {
                             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                             pdf::send_to_paperless(&pdf_path, dir).map_err(|e| e.to_string())?
                         }
+                        Delivery::Replace(target) => {
+                            // Next to it first, so the old one stays whole until the new is.
+                            let temp = target.with_extension("papercrab-new.pdf");
+                            std::fs::copy(&pdf_path, &temp)
+                                .and_then(|_| std::fs::rename(&temp, target))
+                                .map_err(|e| {
+                                    let _ = std::fs::remove_file(&temp);
+                                    format!("{}: {e}", target.display())
+                                })?;
+                            target.clone()
+                        }
                         Delivery::Images(_) => unreachable!("handled above"),
                     });
-                    if matches!(delivery, Delivery::File(_) | Delivery::Folder(_)) {
+                    if matches!(
+                        delivery,
+                        Delivery::File(_) | Delivery::Folder(_) | Delivery::Replace(_)
+                    ) {
                         let file = files.last().expect("just added").clone();
                         kept.push((file, text.unwrap_or_default()));
                     }
@@ -1652,6 +1729,7 @@ impl ScanApp {
                         files[0].display()
                     ),
                     (Delivery::Images(_), _) => unreachable!("handled above"),
+                    (Delivery::Replace(target), _) => tf!("Saved over {}.", target.display()),
                     (Delivery::Print(..), _) => tf!("{} PDF(s) sent to the printer.", files.len()),
                     (Delivery::Mail(_), _) => {
                         let subject = files[0]
@@ -1713,6 +1791,9 @@ impl ScanApp {
                             format!("{} ({date})", entry.path.display())
                         })
                         .collect();
+                    if self.config.backup_after_save {
+                        self.start_backup();
+                    }
                     if !twins.is_empty() {
                         self.notice = Some(tf!(
                             "This looks like a document you saved before: {}",
@@ -2020,13 +2101,17 @@ impl ScanApp {
 
     /// Reads the files in the background; their pages join the stack when it is done.
     fn import_files(&mut self, mut files: Vec<PathBuf>) {
+        files.sort();
+        self.import_files_at(files, self.resolution);
+    }
+
+    /// Reads the files as pages at `dpi` (images are taken to be at it, PDFs drawn at it).
+    fn import_files_at(&mut self, files: Vec<PathBuf>, dpi: u32) {
         if files.is_empty() || self.import_job.is_some() || self.scanning {
             return;
         }
-        files.sort();
         self.error = None;
         self.status = tf!("Reading {} file(s)…", files.len());
-        let dpi = self.resolution;
         self.import_job = Some(spawn_job(move || crate::import::load(&files, dpi)));
     }
 
@@ -2307,6 +2392,11 @@ impl eframe::App for ScanApp {
         self.poll_text_job();
         self.poll_archive_job();
         self.poll_archive_ocr();
+        self.poll_backup();
+        // Editing ends when the stack is emptied.
+        if self.pages.is_empty() && self.import_job.is_none() {
+            self.editing = None;
+        }
         self.poll_session();
         self.sync_session();
         self.handle_close(&ctx);
@@ -2354,6 +2444,7 @@ impl eframe::App for ScanApp {
                 self.header_ui(ui);
                 ui.add_space(12.0);
                 self.restore_banner(ui);
+                self.editing_banner(ui);
                 if let Some(notice) = self.notice.clone() {
                     if notice_banner(ui, &notice) {
                         self.notice = None;
@@ -2387,6 +2478,7 @@ impl eframe::App for ScanApp {
             });
 
         self.windows_ui(&ctx);
+        self.archive_windows_ui(&ctx);
         self.close_question_ui(&ctx);
         self.archive_ocr_question_ui(&ctx);
         self.handle_screenshot(&ctx);
@@ -2964,7 +3056,7 @@ impl ScanApp {
 
             let filmstrip_height = 132.0;
             // Brightness, contrast and straighten: one row, two where the card is narrow.
-            let tools_height = if width < 560.0 { 62.0 } else { 34.0 };
+            let tools_height = if width < 560.0 { 92.0 } else { 34.0 };
             let image_height =
                 (ui.available_height() - filmstrip_height - tools_height - 82.0).max(180.0);
             Frame::new()
@@ -3043,7 +3135,7 @@ impl ScanApp {
 
             if width < 560.0 {
                 ui.horizontal(|ui| self.page_sliders_ui(ui));
-                ui.horizontal(|ui| self.page_buttons_ui(ui));
+                ui.horizontal_wrapped(|ui| self.page_buttons_ui(ui));
             } else {
                 ui.horizontal(|ui| {
                     self.page_sliders_ui(ui);

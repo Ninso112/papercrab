@@ -95,6 +95,15 @@ pub struct Config {
     /// Desktop notifications when a scan or PDF is done in the background.
     #[serde(default = "default_true")]
     pub notifications: bool,
+    /// Where the archive is backed up to.
+    #[serde(default)]
+    pub backup_dir: Option<PathBuf>,
+    /// Back the archive up after each saved PDF.
+    #[serde(default)]
+    pub backup_after_save: bool,
+    /// When the last backup was, seconds since 1970.
+    #[serde(default)]
+    pub last_backup: Option<i64>,
     /// The printer for Print and Copy; none: the system's default.
     #[serde(default)]
     pub printer: Option<String>,
@@ -172,6 +181,9 @@ impl Default for Config {
             rotate_pages: false,
             name_from_content: false,
             network_scanners: default_network_scanners(),
+            backup_dir: None,
+            backup_after_save: false,
+            last_backup: None,
             notifications: true,
             printer: None,
             scan_button: false,

@@ -1,6 +1,6 @@
 //! A searchable list of the PDFs Papercrab saved: each with its text (from OCR, or read from
 //! an existing PDF with `pdftotext`), kept in `~/.local/share/papercrab/archive.json`. The
-//! search looks for every word typed in a document's name and text.
+//! search looks for every word typed in a document's name, text and tags.
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -18,6 +18,44 @@ pub struct Entry {
     pub saved: i64,
     #[serde(default)]
     pub text: String,
+    /// Words to file it under: "Steuer 2026", "Versicherung".
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl Entry {
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Who it is from: the first line of its text with a few letters on it (a letter's
+    /// sender), shortened. Empty without text.
+    pub fn sender(&self) -> String {
+        self.text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.chars().filter(|c| c.is_alphabetic()).count() >= 4)
+            .map(|line| {
+                let short: String = line.chars().take(40).collect();
+                short.trim().to_string()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The year it is from: the first date in its text, or else the day it was saved.
+    pub fn year(&self) -> i32 {
+        crate::pdf::date_in(&self.text)
+            .and_then(|date| date.get(..4)?.parse().ok())
+            .unwrap_or_else(|| {
+                chrono::DateTime::from_timestamp(self.saved, 0)
+                    .map(|d| chrono::Datelike::year(&d.with_timezone(&chrono::Local)))
+                    .unwrap_or(1970)
+            })
+    }
 }
 
 /// What a search found: the entry (its index) and a bit of text around the first word.
@@ -49,7 +87,7 @@ fn haystack(entry: &Entry) -> String {
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    format!("{name}\n{}", entry.text).to_lowercase()
+    format!("{name}\n{}\n{}", entry.tags.join("\n"), entry.text).to_lowercase()
 }
 
 /// Cuts at a character boundary, never inside one.
@@ -87,11 +125,19 @@ impl Archive {
     /// Adds a document, or updates it when its path is in the archive already (saved again
     /// over the old file). Newest first.
     pub fn add(&mut self, path: PathBuf, saved: i64, text: &str) {
+        // Saved again over the old file: it keeps its tags.
+        let tags = self
+            .entries
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.tags.clone())
+            .unwrap_or_default();
         self.remove(&path);
         let entry = Entry {
             path,
             saved,
             text: cut(text.trim(), MAX_TEXT).to_string(),
+            tags,
         };
         self.haystacks.insert(0, haystack(&entry));
         self.entries.insert(0, entry);
@@ -242,6 +288,64 @@ impl Archive {
             .collect()
     }
 
+    /// Gives a document these tags (each once, trimmed, empty ones dropped).
+    pub fn set_tags(&mut self, path: &Path, tags: &[String]) {
+        let Some(index) = self.entries.iter().position(|e| e.path == path) else {
+            return;
+        };
+        let mut clean: Vec<String> = Vec::new();
+        for tag in tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            if !clean.iter().any(|c| c.eq_ignore_ascii_case(tag)) {
+                clean.push(tag.to_string());
+            }
+        }
+        self.entries[index].tags = clean;
+        self.haystacks[index] = haystack(&self.entries[index]);
+    }
+
+    /// Every tag in use, how often, most used first (then by name).
+    pub fn tags(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for tag in self.entries.iter().flat_map(|e| &e.tags) {
+            match counts.iter_mut().find(|(t, _)| t.eq_ignore_ascii_case(tag)) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((tag.clone(), 1)),
+            }
+        }
+        counts.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        counts
+    }
+
+    /// The years the documents are from, newest first.
+    pub fn years(&self) -> Vec<i32> {
+        let mut years: Vec<i32> = self.entries.iter().map(Entry::year).collect();
+        years.sort_unstable_by(|a, b| b.cmp(a));
+        years.dedup();
+        years
+    }
+
+    /// The senders, most documents first, at most `max`.
+    pub fn senders(&self, max: usize) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for sender in self
+            .entries
+            .iter()
+            .map(Entry::sender)
+            .filter(|s| !s.is_empty())
+        {
+            match counts.iter_mut().find(|(s, _)| *s == sender) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((sender, 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        counts.truncate(max);
+        counts
+    }
+
     /// Updates a document's text, keeping where it is in the list.
     pub fn set_text(&mut self, path: &Path, text: &str) {
         if let Some(index) = self.entries.iter().position(|e| e.path == path) {
@@ -292,6 +396,140 @@ pub fn make_searchable(pdf: &Path, language: &str) -> Result<String, String> {
     };
     let _ = std::fs::remove_file(&temp);
     result.map(|()| text)
+}
+
+/// Narrows a search: by the year a document is from, its sender, a tag, or to duplicates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filter {
+    pub year: Option<i32>,
+    pub sender: Option<String>,
+    pub tag: Option<String>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn admits(&self, entry: &Entry) -> bool {
+        self.year.is_none_or(|y| entry.year() == y)
+            && self.sender.as_ref().is_none_or(|s| entry.sender() == *s)
+            && self
+                .tag
+                .as_ref()
+                .is_none_or(|t| entry.tags.iter().any(|e| e.eq_ignore_ascii_case(t)))
+    }
+}
+
+/// The first page of a PDF as a small picture (`pdftoppm`), kept in `cache` under a name
+/// made from the file's path, size and time, so a changed file gets a new one.
+pub fn thumbnail(pdf: &Path, cache: &Path) -> Result<PathBuf, String> {
+    let meta = std::fs::metadata(pdf).map_err(|e| e.to_string())?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    pdf.hash(&mut hasher);
+    meta.len().hash(&mut hasher);
+    modified(pdf).hash(&mut hasher);
+    let stem = cache.join(format!("{:016x}", hasher.finish()));
+    let png = stem.with_extension("png");
+    if png.is_file() {
+        return Ok(png);
+    }
+    std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
+    let out = crate::command("pdftoppm")
+        .args([
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-singlefile",
+            "-scale-to",
+            "240",
+            "-png",
+        ])
+        .arg(pdf)
+        .arg(&stem)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() && png.is_file() {
+        Ok(png)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// `~/.cache/papercrab/thumbnails` (and the like on Windows and macOS).
+pub fn thumbnail_cache() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| {
+        b.cache_dir()
+            .join(crate::config::APP_NAME)
+            .join("thumbnails")
+    })
+}
+
+/// Where a document goes in a backup: its path under `dest`, from the home folder on (or
+/// from the root when it is somewhere else), so documents of the same name don't collide.
+pub fn backup_path(path: &Path, home: Option<&Path>, dest: &Path) -> PathBuf {
+    let relative = home
+        .and_then(|home| path.strip_prefix(home).ok())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| {
+            path.components()
+                .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                .collect()
+        });
+    dest.join(relative)
+}
+
+/// What a backup did.
+#[derive(Debug, Default, PartialEq)]
+pub struct BackupReport {
+    pub copied: usize,
+    /// Up to date there already.
+    pub unchanged: usize,
+    pub failed: Vec<String>,
+}
+
+/// Copies the archive's documents to `dest` and writes the archive list beside them
+/// (`papercrab-archive.json`). A document whose copy there is as large and not older is
+/// left alone, so later backups only copy what is new or changed. Documents that are gone
+/// are skipped; nothing in `dest` is ever deleted.
+pub fn backup(entries: &[Entry], dest: &Path, home: Option<&Path>) -> BackupReport {
+    let mut report = BackupReport::default();
+    for entry in entries.iter().filter(|e| e.path.is_file()) {
+        let target = backup_path(&entry.path, home, dest);
+        let same = std::fs::metadata(&target).ok().is_some_and(|there| {
+            std::fs::metadata(&entry.path).is_ok_and(|here| here.len() == there.len())
+                && modified(&target) >= modified(&entry.path)
+        });
+        if same {
+            report.unchanged += 1;
+            continue;
+        }
+        let copied = target
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                // Into a file beside it first: an interrupted copy leaves the old one whole.
+                let temp = target.with_extension("papercrab-copy");
+                std::fs::copy(&entry.path, &temp)?;
+                std::fs::rename(&temp, &target)
+            });
+        match copied {
+            Ok(()) => report.copied += 1,
+            Err(error) => report
+                .failed
+                .push(format!("{}: {error}", entry.path.display())),
+        }
+    }
+    let list = serde_json::to_vec_pretty(entries).unwrap_or_default();
+    if let Err(error) = std::fs::create_dir_all(dest)
+        .and_then(|()| std::fs::write(dest.join("papercrab-archive.json"), list))
+    {
+        report
+            .failed
+            .push(format!("papercrab-archive.json: {error}"));
+    }
+    report
 }
 
 /// The text of a PDF, read by `pdftotext` (poppler); empty for a PDF without text.
@@ -526,6 +764,171 @@ mod tests {
         assert!(a.without_text().is_empty());
         assert_eq!(a.search("jetzt").len(), 1);
         assert_eq!(a.entries[1].path, without, "keeps its place");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tags_years_and_senders_narrow_the_archive() {
+        let mut a = archive();
+        a.set_tags(
+            Path::new("/scans/Versicherung.pdf"),
+            &[
+                " Versicherung ".into(),
+                "Steuer 2026".into(),
+                "versicherung".into(),
+                "".into(),
+            ],
+        );
+        a.set_tags(
+            Path::new("/scans/2026-03-12_Stadtwerke.pdf"),
+            &["Steuer 2026".into()],
+        );
+        let v = &a.entries[a
+            .entries
+            .iter()
+            .position(|e| e.path == Path::new("/scans/Versicherung.pdf"))
+            .unwrap()];
+        assert_eq!(
+            v.tags,
+            ["Versicherung", "Steuer 2026"],
+            "trimmed, each once"
+        );
+        assert_eq!(
+            a.tags(),
+            [
+                ("Steuer 2026".to_string(), 2),
+                ("Versicherung".to_string(), 1)
+            ]
+        );
+        // Tags are searched too.
+        assert_eq!(
+            found(&a, "steuer"),
+            [
+                "/scans/Versicherung.pdf",
+                "/scans/2026-03-12_Stadtwerke.pdf"
+            ]
+        );
+
+        // The year from the text, else from the day it was saved (1970 for these).
+        let stadtwerke = a
+            .entries
+            .iter()
+            .find(|e| e.name() == "2026-03-12_Stadtwerke.pdf")
+            .unwrap();
+        assert_eq!(stadtwerke.sender(), "Stadtwerke Musterstadt GmbH");
+        assert_eq!(stadtwerke.year(), 1970, "no date in that text");
+        a.add(
+            "/scans/brief.pdf".into(),
+            0,
+            "Finanzamt Musterstadt\nBescheid vom 03.11.2025",
+        );
+        assert_eq!(a.entries[0].year(), 2025);
+        assert_eq!(a.years(), [2025, 1970]);
+        assert_eq!(a.senders(10)[0].1, 1);
+
+        let filter = Filter {
+            tag: Some("steuer 2026".into()),
+            ..Default::default()
+        };
+        let admitted: Vec<String> = a
+            .entries
+            .iter()
+            .filter(|e| filter.admits(e))
+            .map(Entry::name)
+            .collect();
+        assert_eq!(admitted, ["Versicherung.pdf", "2026-03-12_Stadtwerke.pdf"]);
+        let filter = Filter {
+            year: Some(2025),
+            sender: Some("Finanzamt Musterstadt".into()),
+            tag: None,
+        };
+        assert_eq!(a.entries.iter().filter(|e| filter.admits(e)).count(), 1);
+        assert!(Filter::default().is_empty() && !filter.is_empty());
+
+        // Saved again over the old file: the tags stay.
+        a.add("/scans/Versicherung.pdf".into(), 9, "neu");
+        assert_eq!(a.entries[0].tags, ["Versicherung", "Steuer 2026"]);
+    }
+
+    #[test]
+    fn a_backup_copies_what_is_new_and_keeps_the_rest() {
+        let root = crate::scanner::scan::make_temp_dir().unwrap();
+        let home = root.join("home");
+        let dest = root.join("nas");
+        std::fs::create_dir_all(home.join("Scans/2026")).unwrap();
+        std::fs::create_dir_all(home.join("Other")).unwrap();
+        let (a, b) = (
+            home.join("Scans/2026/brief.pdf"),
+            home.join("Other/brief.pdf"),
+        );
+        std::fs::write(&a, b"first").unwrap();
+        std::fs::write(&b, b"second").unwrap();
+        let entries = |paths: &[&PathBuf]| -> Vec<Entry> {
+            paths
+                .iter()
+                .map(|p| Entry {
+                    path: (*p).clone(),
+                    saved: 0,
+                    text: String::new(),
+                    tags: Vec::new(),
+                })
+                .collect()
+        };
+        let gone = root.join("gone.pdf");
+        let list = entries(&[&a, &b, &gone]);
+
+        let first = backup(&list, &dest, Some(&home));
+        assert_eq!((first.copied, first.unchanged), (2, 0));
+        assert!(first.failed.is_empty(), "{:?}", first.failed);
+        // Same names in different folders don't collide.
+        assert_eq!(
+            std::fs::read(dest.join("Scans/2026/brief.pdf")).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            std::fs::read(dest.join("Other/brief.pdf")).unwrap(),
+            b"second"
+        );
+        assert!(dest.join("papercrab-archive.json").is_file());
+
+        // Again: nothing new. Then one changed: only that one.
+        let second = backup(&list, &dest, Some(&home));
+        assert_eq!((second.copied, second.unchanged), (0, 2));
+        std::fs::write(&a, b"first, changed").unwrap();
+        let third = backup(&list, &dest, Some(&home));
+        assert_eq!((third.copied, third.unchanged), (1, 1));
+        assert_eq!(
+            std::fs::read(dest.join("Scans/2026/brief.pdf")).unwrap(),
+            b"first, changed"
+        );
+
+        // Outside the home folder: from the root on.
+        assert_eq!(
+            backup_path(Path::new("/mnt/scans/x.pdf"), Some(&home), &dest),
+            dest.join("mnt/scans/x.pdf")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn thumbnails_are_made_once_per_version_of_a_file() {
+        if !crate::pdf::tool_present("pdftoppm") {
+            return;
+        }
+        let dir = crate::scanner::scan::make_temp_dir().unwrap();
+        let pdf = dir.join("letter.pdf");
+        let page = image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(
+            300,
+            420,
+            image::Luma([40]),
+        ));
+        crate::pdf::create_pdf(&[(page, 100)], &pdf, &Default::default()).unwrap();
+        let cache = dir.join("cache");
+        let thumb = thumbnail(&pdf, &cache).unwrap();
+        let picture = image::open(&thumb).unwrap();
+        assert_eq!(picture.height(), 240, "scaled to fit 240");
+        assert_eq!(thumbnail(&pdf, &cache).unwrap(), thumb, "made once");
+        assert!(thumbnail(&dir.join("none.pdf"), &cache).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
