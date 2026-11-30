@@ -123,10 +123,21 @@ enum UpdateState {
     Failed(String),
 }
 
+/// The page stack as it was before a change, to go back to (images are shared, not copied).
+#[derive(Clone)]
+struct Snapshot {
+    pages: Vec<Page>,
+    selected_page: Option<usize>,
+    pending_fronts: Vec<u64>,
+}
+
+/// How many steps can be undone.
+const UNDO_STEPS: usize = 30;
+
 #[derive(Clone)]
 struct Page {
     id: u64,
-    image: image::DynamicImage,
+    image: Arc<image::DynamicImage>,
     /// Share of dark pixels, for the blank page check (`blank::is_blank`).
     ink: f64,
     dpi: u32,
@@ -159,6 +170,8 @@ pub struct ScanApp {
     next_page_id: u64,
     /// IDs der Vorderseiten, die auf ihre Rückseiten warten (Duplex in zwei Durchgängen).
     pending_fronts: Vec<u64>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
 
     scan: Option<ScanHandle>,
     pending_scan: PendingScan,
@@ -227,6 +240,8 @@ impl ScanApp {
             selected_page: None,
             next_page_id: 1,
             pending_fronts: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
             scan: None,
             pending_scan: PendingScan::None,
             cancel: CancelToken::new(),
@@ -770,13 +785,16 @@ impl ScanApp {
                 self.next_page_id += 1;
                 Page {
                     id,
-                    image: page.image,
+                    image: Arc::new(page.image),
                     ink: page.ink,
                     dpi: page.dpi,
                     texture: None,
                 }
             })
             .collect();
+        if !new_pages.is_empty() {
+            self.checkpoint();
+        }
         if new_pages.is_empty() {
             self.error = Some(
                 t(
@@ -854,22 +872,78 @@ impl ScanApp {
         crate::scanner::blank::is_blank(page.ink, self.config.blank_threshold_percent)
     }
 
-    fn rotate_selected(&mut self, clockwise: bool) {
-        if let Some(index) = self.selected_page {
-            if let Some(page) = self.pages.get_mut(index) {
-                page.image = if clockwise {
-                    page.image.rotate90()
-                } else {
-                    page.image.rotate270()
-                };
-                page.texture = None;
-            }
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            pages: self.pages.clone(),
+            selected_page: self.selected_page,
+            pending_fronts: self.pending_fronts.clone(),
         }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.pages = snapshot.pages;
+        self.selected_page = snapshot.selected_page;
+        self.pending_fronts = snapshot.pending_fronts;
+    }
+
+    /// Remembers the page stack before it changes, so the change can be undone.
+    fn checkpoint(&mut self) {
+        self.undo.push(self.snapshot());
+        if self.undo.len() > UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn undo(&mut self) {
+        if self.scanning {
+            return;
+        }
+        if let Some(snapshot) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.restore(snapshot);
+            self.status = t("Undone.", "Rückgängig gemacht.").into();
+        }
+    }
+
+    fn redo(&mut self) {
+        if self.scanning {
+            return;
+        }
+        if let Some(snapshot) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.restore(snapshot);
+            self.status = t("Redone.", "Wiederhergestellt.").into();
+        }
+    }
+
+    fn rotate_selected(&mut self, clockwise: bool) {
+        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+            return;
+        };
+        self.checkpoint();
+        let page = &mut self.pages[index];
+        page.image = Arc::new(if clockwise {
+            page.image.rotate90()
+        } else {
+            page.image.rotate270()
+        });
+        page.texture = None;
+    }
+
+    fn select_neighbour(&mut self, step: isize) {
+        if self.pages.is_empty() {
+            return;
+        }
+        let last = self.pages.len() as isize - 1;
+        let index = self.selected_page.map_or(0, |i| i as isize + step);
+        self.selected_page = Some(index.clamp(0, last) as usize);
     }
 
     fn delete_selected(&mut self) {
         if let Some(index) = self.selected_page {
             if index < self.pages.len() {
+                self.checkpoint();
                 self.pages.remove(index);
                 self.selected_page = if self.pages.is_empty() {
                     None
@@ -884,6 +958,7 @@ impl ScanApp {
         if from == to || from >= self.pages.len() {
             return;
         }
+        self.checkpoint();
         let page = self.pages.remove(from);
         let to = to.min(self.pages.len());
         self.pages.insert(to, page);
@@ -916,7 +991,7 @@ impl ScanApp {
             .pages
             .iter()
             .filter(|page| !(self.remove_blank_pages && self.is_blank(page)))
-            .map(|page| (page.image.clone(), page.dpi))
+            .map(|page| ((*page.image).clone(), page.dpi))
             .collect();
         if pages.is_empty() {
             return Err(t(
@@ -1208,6 +1283,57 @@ impl ScanApp {
         }
     }
 
+    /// Keyboard shortcuts; none while a text field has the keyboard.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let cmd = Modifiers::COMMAND;
+        let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        // The longer combination first: Ctrl+Z also matches while Shift is held.
+        if pressed(cmd | Modifiers::SHIFT, Key::Z) || pressed(cmd, Key::Y) {
+            self.redo();
+        } else if pressed(cmd, Key::Z) {
+            self.undo();
+        } else if pressed(cmd, Key::S) {
+            if !self.pages.is_empty() {
+                self.save_pdf_dialog();
+            }
+        } else if pressed(cmd, Key::Enter) {
+            if !self.scanning && self.current_device().is_some() {
+                self.start_scan(PendingScan::Fronts);
+            }
+        } else if pressed(Modifiers::NONE, Key::Escape) {
+            if self.scanning {
+                self.cancel_scan();
+            }
+        } else if pressed(Modifiers::NONE, Key::F5) {
+            self.reload_devices();
+        } else if pressed(Modifiers::NONE, Key::Delete) {
+            self.delete_selected();
+        } else if pressed(Modifiers::SHIFT, Key::R) {
+            self.rotate_selected(false);
+        } else if pressed(Modifiers::NONE, Key::R) {
+            self.rotate_selected(true);
+        } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
+            self.select_neighbour(-1);
+        } else if pressed(Modifiers::NONE, Key::ArrowRight) {
+            self.select_neighbour(1);
+        } else {
+            for (key, view) in [
+                (Key::Num1, View::Scan),
+                (Key::Num2, View::Pages),
+                (Key::Num3, View::Profiles),
+                (Key::Num4, View::Settings),
+            ] {
+                if pressed(cmd, key) {
+                    self.view = view;
+                }
+            }
+        }
+    }
+
     fn busy(&self) -> bool {
         self.scanning || self.loader.is_some() || self.pdf_job.is_some()
     }
@@ -1220,6 +1346,7 @@ impl eframe::App for ScanApp {
         self.poll_loader();
         self.poll_pdf_job();
         self.poll_update();
+        self.handle_shortcuts(&ctx);
         if self.update_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -1738,19 +1865,37 @@ impl ScanApp {
                     if icon_button(
                         ui,
                         Icon::RotateRight,
-                        t("Rotate clockwise", "Im Uhrzeigersinn drehen"),
+                        t("Rotate clockwise (R)", "Im Uhrzeigersinn drehen (R)"),
                     ) {
                         self.rotate_selected(true);
                     }
                     if icon_button(
                         ui,
                         Icon::RotateLeft,
-                        t("Rotate counter-clockwise", "Gegen Uhrzeigersinn drehen"),
+                        t(
+                            "Rotate counter-clockwise (Shift+R)",
+                            "Gegen Uhrzeigersinn drehen (Umschalt+R)",
+                        ),
                     ) {
                         self.rotate_selected(false);
                     }
-                    if icon_button(ui, Icon::Trash, t("Delete page", "Seite löschen")) {
+                    if icon_button(
+                        ui,
+                        Icon::Trash,
+                        t("Delete page (Del)", "Seite löschen (Entf)"),
+                    ) {
                         self.delete_selected();
+                    }
+                    ui.add_space(6.0);
+                    if icon_button(
+                        ui,
+                        Icon::Redo,
+                        t("Redo (Ctrl+Y)", "Wiederherstellen (Strg+Y)"),
+                    ) {
+                        self.redo();
+                    }
+                    if icon_button(ui, Icon::Undo, t("Undo (Ctrl+Z)", "Rückgängig (Strg+Z)")) {
+                        self.undo();
                     }
                 });
             });
@@ -2218,6 +2363,29 @@ impl ScanApp {
                     theme::card().show(ui, |ui| {
                         ui.set_width((right_width - 32.0).max(0.0));
                         self.updates_ui(ui);
+                    });
+                    ui.add_space(14.0);
+                    theme::card().show(ui, |ui| {
+                        ui.set_width((right_width - 32.0).max(0.0));
+                        theme::section_title(ui, t("Keyboard shortcuts", "Tastenkürzel"), None);
+                        ui.add_space(8.0);
+                        let ctrl = if cfg!(target_os = "macos") { "Cmd" } else { t("Ctrl", "Strg") };
+                        let shift = t("Shift", "Umschalt");
+                        egui::Grid::new("shortcuts").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
+                        for (keys, action) in [
+                            (format!("{ctrl}+Enter"), t("Scan", "Scannen")),
+                            ("Esc".to_string(), t("Stop scan", "Scan stoppen")),
+                            (format!("{ctrl}+S"), t("Save as PDF", "Als PDF speichern")),
+                            (t("Left / Right", "Links / Rechts").to_string(), t("Previous / next page", "Vorige / nächste Seite")),
+                            (format!("R / {shift}+R"), t("Rotate page", "Seite drehen")),
+                            (t("Del", "Entf").to_string(), t("Delete page", "Seite löschen")),
+                            (format!("{ctrl}+Z / {ctrl}+Y"), t("Undo / redo", "Rückgängig / wiederherstellen")),
+                            (format!("{ctrl}+1 … 4"), t("Switch section", "Bereich wechseln")),
+                            ("F5".to_string(), t("Reload scanners", "Scanner neu laden")),
+                        ] {
+                            summary_row(ui, action, &keys);
+                        }
+                        });
                     });
                     });
                 });

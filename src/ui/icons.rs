@@ -11,6 +11,8 @@ pub enum Icon {
     Refresh,
     RotateLeft,
     RotateRight,
+    Undo,
+    Redo,
     Trash,
     Warning,
 }
@@ -169,6 +171,30 @@ pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) {
             let a = -1.2_f32;
             let tip = Pos2::new(c.x + a.cos() * s * 0.29, c.y + a.sin() * s * 0.29);
             p.circle_filled(tip, s * 0.055, color);
+        }
+        Icon::Undo | Icon::Redo => {
+            // An arc over the top that ends in an arrowhead; Redo is its mirror image.
+            let m = if matches!(icon, Icon::Undo) {
+                1.0
+            } else {
+                -1.0
+            };
+            let at = |a: f32| Pos2::new(c.x + m * a.cos() * s * 0.28, c.y + a.sin() * s * 0.28);
+            let points: Vec<Pos2> = (0..=18).map(|i| at(0.9 - i as f32 / 18.0 * 3.5)).collect();
+            p.add(egui::Shape::line(points, stroke));
+            let a = -2.6_f32;
+            let tip = at(a);
+            let dir = Vec2::new(m * a.sin(), -a.cos());
+            let side = Vec2::new(m * -a.cos(), -a.sin());
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    tip + dir * s * 0.17,
+                    tip + side * s * 0.11,
+                    tip - side * s * 0.11,
+                ],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Trash => {
             p.line_segment(
