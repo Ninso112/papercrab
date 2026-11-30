@@ -154,7 +154,7 @@ Build dependencies on Arch Linux:
 
 ```bash
 sudo pacman -S base-devel rust
-sudo pacman -S wayland libxkbcommon libx11 libxcb mesa
+sudo pacman -S wayland libxkbcommon libxkbcommon-x11 libx11 libxcb mesa
 ```
 
 Then:
