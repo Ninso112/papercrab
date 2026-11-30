@@ -7,6 +7,7 @@ Thanks for helping out! Bug reports, scanner reports, ideas, fixes and features 
 - **Bugs:** [open an issue](https://github.com/Ninso112/papercrab/issues/new/choose) with the bug report form. Say what you did, what you expected and what happened, plus your distribution, desktop (Wayland or X11) and Papercrab's version (*Settings → Updates*, or `papercrab --version`).
 - **Your scanner misbehaves?** Add the output of `scanimage -L` and `scanimage -d <device> -A`. That's exactly what Papercrab reads to find sources, color modes and resolutions, and it can become a test fixture, so the fix stays fixed.
 - **Ideas:** open an issue with the feature request form.
+- **Questions:** not sure something is a bug, or want to show your setup? Use [Discussions](https://github.com/Ninso112/papercrab/discussions).
 - Search the open issues first: your bug or idea may already be there.
 
 ## Before you start on code
@@ -33,6 +34,36 @@ SANE_CONFIG_DIR=$d cargo test --locked -- --ignored
 ```
 
 Then run the app and try what you changed, with a real scanner if it's about scanning. Mention what you tried in the pull request.
+
+`papercrab --screenshot out.png` starts the app without taking focus, saves a PNG of its window and exits. CI uses it to check that the app starts; it's handy for before-and-after pictures too.
+
+## Project layout
+
+```
+src/
+  main.rs          # startup, --screenshot, --version
+  i18n.rs          # English/German texts: t("English", "Deutsch")
+  config.rs        # TOML config, profiles
+  error.rs         # ScanError / PdfError / ConfigError
+  pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
+  update.rs        # stable/nightly updates from GitHub releases
+  e2e_tests.rs     # end-to-end tests against SANE's virtual scanner
+  scanner/
+    backend.rs     # ScannerBackend trait, Device, ScanRequest, CancelToken
+    options.rs     # scanimage -A parser + heuristics
+    devices.rs     # device list parser
+    scanimage.rs   # SANE backend: scanimage subprocess (--batch, cancel, errors)
+    wia.rs, wia.ps1  # Windows backend: WIA through PowerShell
+    scan.rs        # scan thread, page loading
+    interleave.rs  # two-pass duplex interleaving
+    blank.rs       # blank page heuristic
+  ui/              # egui/eframe GUI, theme, drawn icons
+tests/fixtures/    # real scanimage -A outputs from several backends
+linux/             # install.sh, the menu entry, package.sh (packs the release download)
+windows/           # Inno Setup installer script
+macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
+.github/           # tests and release workflows, nightly version script, issue and PR forms
+```
 
 ## Writing the change
 
