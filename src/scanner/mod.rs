@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod blank;
+pub mod buttons;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod devices;
 pub mod escl;

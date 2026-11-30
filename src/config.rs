@@ -89,6 +89,9 @@ pub struct Config {
     /// Linux, where SANE's airscan backend finds the same scanners.
     #[serde(default = "default_network_scanners")]
     pub network_scanners: bool,
+    /// Start a scan when a button on the scanner is pressed (scanners that report theirs).
+    #[serde(default)]
+    pub scan_button: bool,
     /// Network scanners added by hand, as eSCL addresses.
     #[serde(default)]
     pub network_addresses: Vec<String>,
@@ -159,6 +162,7 @@ impl Default for Config {
             rotate_pages: false,
             name_from_content: false,
             network_scanners: default_network_scanners(),
+            scan_button: false,
             network_addresses: Vec::new(),
             split_at_blank: false,
             straighten: false,

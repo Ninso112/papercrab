@@ -191,6 +191,8 @@ pub struct ScanApp {
     /// Cropping in the preview: the page it is for (its id) and the frame drawn so far, as
     /// fractions of the page (`image_ops::crop_to`).
     crop: Option<(u64, Option<[f32; 4]>)>,
+    /// Watching the selected scanner's buttons, and whose they are (the device's name).
+    button_watch: Option<(String, crate::scanner::buttons::Watch)>,
     /// The address being typed in Settings to add a network scanner.
     new_address: String,
     /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
@@ -271,6 +273,7 @@ impl ScanApp {
             adjusting: false,
             quick: false,
             crop: None,
+            button_watch: None,
             new_address: String::new(),
             clear_after_pdf: false,
             scan: None,
@@ -706,6 +709,10 @@ impl ScanApp {
         if kind == PendingScan::Fronts {
             self.quick = false;
         }
+        // The watch has to let go of the scanner before the scan opens it.
+        if let Some((_, watch)) = self.button_watch.take() {
+            watch.stop();
+        }
         self.pending_scan = kind;
         let Some(request) = self.build_request(kind) else {
             self.error = Some(t("No scanner selected.").into());
@@ -725,6 +732,47 @@ impl ScanApp {
             PendingScan::Backs => t("Scanning back sides…").into(),
             PendingScan::MorePage => t("Scanning another page…").into(),
         };
+    }
+
+    /// Whether the selected scanner reports buttons that can start a scan.
+    fn scanner_has_buttons(&self) -> bool {
+        self.device_options
+            .as_ref()
+            .is_some_and(|options| !crate::scanner::buttons::buttons(&options.raw).is_empty())
+    }
+
+    /// Keeps the button watch in step with what is going on, and starts a scan on a press:
+    /// with one click to the PDF where a folder is set for that, else a plain scan.
+    fn poll_scan_button(&mut self, ctx: &egui::Context) {
+        let device = self.current_device().map(|d| d.name.clone());
+        let wanted = self.config.scan_button
+            && !self.scanning
+            && self.loader.is_none()
+            && self.scanner_has_buttons();
+        match (&self.button_watch, device) {
+            (Some((watched, watch)), Some(device)) if wanted && *watched == device => {
+                if watch.pressed.try_iter().count() > 0 {
+                    if self.quick_delivery().is_some() {
+                        self.start_quick_scan();
+                    } else {
+                        self.start_scan(PendingScan::Fronts);
+                    }
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+            (None, Some(name)) if wanted => {
+                if let Some(device) = self.current_device().cloned() {
+                    let watch = crate::scanner::buttons::watch(
+                        self.backend.clone(),
+                        device,
+                        crate::scanner::buttons::INTERVAL,
+                    );
+                    self.button_watch = Some((name, watch));
+                }
+            }
+            // Not wanted any more, or another scanner was selected: dropping it ends it.
+            _ => self.button_watch = None,
+        }
     }
 
     /// Where a one-click scan delivers: Paperless if its folder is set, else the target folder.
@@ -1557,6 +1605,7 @@ impl eframe::App for ScanApp {
         self.poll_pdf_job();
         self.poll_update();
         self.poll_import();
+        self.poll_scan_button(&ctx);
         self.handle_shortcuts(&ctx);
         // Files dropped on the window join the stack.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -2896,6 +2945,25 @@ impl ScanApp {
                                 t("AirScan/eSCL scanners, found on the network directly. Usually not needed here: SANE's airscan backend finds the same scanners.")
                             } else {
                                 t("AirScan/eSCL scanners, found on the network directly. Most network scanners and multifunction printers speak it.")
+                            })
+                            .size(10.5)
+                            .color(MUTED),
+                        );
+                        ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut self.config.scan_button, t("Start a scan with the button on the scanner"))
+                            .changed()
+                        {
+                            if let Err(error) = self.config.save() {
+                                self.error = Some(error.to_string());
+                            }
+                        }
+                        wrapped_label(
+                            ui,
+                            RichText::new(if self.device_options.is_some() && !self.scanner_has_buttons() {
+                                t("The selected scanner doesn't report its buttons, so this has no effect with it.")
+                            } else {
+                                t("For scanners whose SANE driver reports their buttons. The scanner is asked every second or two while the app is open.")
                             })
                             .size(10.5)
                             .color(MUTED),
