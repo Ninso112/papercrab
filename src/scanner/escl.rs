@@ -29,8 +29,56 @@ const PAGE_SECONDS: &str = "180";
 /// A4 in 1/300 inch, when the scanner doesn't say how large its glass is.
 const DEFAULT_SIZE: (u32, u32) = (2480, 3508);
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EsclBackend;
+/// Asking a scanner that was added by its address whether it is there.
+const PROBE_SECONDS: &str = "4";
+
+#[derive(Clone, Debug)]
+pub struct EsclBackend {
+    /// Look for scanners that announce themselves on the network.
+    pub search: bool,
+    /// Scanners added by hand, as eSCL addresses (`normalize_address`): for those that
+    /// don't announce themselves here, such as one in another part of the network.
+    pub addresses: Vec<String>,
+}
+
+impl Default for EsclBackend {
+    fn default() -> Self {
+        Self {
+            search: true,
+            addresses: Vec::new(),
+        }
+    }
+}
+
+/// A scanner's eSCL address from what someone typed: `192.168.1.20`, `printer.local:8080`
+/// or a whole `https://…/eSCL`. `None` if it can't be an address.
+pub fn normalize_address(input: &str) -> Option<String> {
+    let input = input.trim().trim_end_matches('/');
+    if input.is_empty() || input.contains(char::is_whitespace) {
+        return None;
+    }
+    let (scheme, rest) = match input.split_once("://") {
+        Some((scheme @ ("http" | "https"), rest)) => (scheme, rest),
+        Some(_) => return None,
+        None => ("http", input),
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return None;
+    }
+    // Just the host: the usual place of the service.
+    let path = if rest.contains('/') { "" } else { "/eSCL" };
+    Some(format!("{scheme}://{rest}{path}"))
+}
+
+/// The host of an eSCL address, without scheme, port and path.
+fn host_of(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => authority.split(':').next().unwrap_or(authority),
+    }
+}
 
 /// A scanner as it announced itself: where it is and what it calls itself.
 /// `name` is the eSCL address, e.g. `http://192.168.1.20:80/eSCL`.
@@ -343,6 +391,41 @@ fn feeder_problem(status_xml: &str) -> Option<ScanError> {
 }
 
 impl EsclBackend {
+    /// The scanners that announce themselves on the network (mDNS).
+    fn announced(&self) -> Result<Vec<Device>, ScanError> {
+        let mdns =
+            mdns_sd::ServiceDaemon::new().map_err(|e| ScanError::Scanner(format!("mDNS: {e}")))?;
+        let searches: Vec<_> = [(false, "_uscan._tcp.local."), (true, "_uscans._tcp.local.")]
+            .into_iter()
+            .filter_map(|(tls, service)| Some((tls, mdns.browse(service).ok()?)))
+            .collect();
+        let deadline = Instant::now() + SEARCH;
+        let mut devices: Vec<Device> = Vec::new();
+        for (tls, found) in &searches {
+            while let Ok(event) = found.recv_deadline(deadline) {
+                let mdns_sd::ServiceEvent::ServiceResolved(service) = event else {
+                    continue;
+                };
+                let Some(address) = service.get_addresses_v4().into_iter().next() else {
+                    continue;
+                };
+                let new = device(
+                    *tls,
+                    &address.to_string(),
+                    service.get_port(),
+                    service.get_property_val_str("rs"),
+                    service.get_property_val_str("ty"),
+                );
+                // A scanner that offers both keeps its plain HTTP entry (searched first).
+                if !devices.iter().any(|d| d.extra == new.extra) {
+                    devices.push(new);
+                }
+            }
+        }
+        let _ = mdns.shutdown();
+        Ok(devices)
+    }
+
     fn capabilities(&self, device: &Device) -> Result<String, ScanError> {
         let response = http(
             "GET",
@@ -422,36 +505,35 @@ fn fetch_pages(
 
 impl ScannerBackend for EsclBackend {
     fn list_devices(&self) -> Result<Vec<Device>, ScanError> {
-        let mdns =
-            mdns_sd::ServiceDaemon::new().map_err(|e| ScanError::Scanner(format!("mDNS: {e}")))?;
-        let searches: Vec<_> = [(false, "_uscan._tcp.local."), (true, "_uscans._tcp.local.")]
-            .into_iter()
-            .filter_map(|(tls, service)| Some((tls, mdns.browse(service).ok()?)))
-            .collect();
-        let deadline = Instant::now() + SEARCH;
-        let mut devices: Vec<Device> = Vec::new();
-        for (tls, found) in &searches {
-            while let Ok(event) = found.recv_deadline(deadline) {
-                let mdns_sd::ServiceEvent::ServiceResolved(service) = event else {
-                    continue;
-                };
-                let Some(address) = service.get_addresses_v4().into_iter().next() else {
-                    continue;
-                };
-                let new = device(
-                    *tls,
-                    &address.to_string(),
-                    service.get_port(),
-                    service.get_property_val_str("rs"),
-                    service.get_property_val_str("ty"),
-                );
-                // A scanner that offers both keeps its plain HTTP entry (searched first).
-                if !devices.iter().any(|d| d.extra == new.extra) {
-                    devices.push(new);
-                }
+        let mut devices = if self.search {
+            self.announced()?
+        } else {
+            Vec::new()
+        };
+        // Those added by hand, if they answer and the search didn't find them already.
+        for address in &self.addresses {
+            let host = host_of(address);
+            if devices.iter().any(|d| d.extra == host) {
+                continue;
             }
+            let url = format!("{address}/ScannerCapabilities");
+            let Ok(response) = http("GET", &url, None, PROBE_SECONDS) else {
+                continue;
+            };
+            if response.status != 200 {
+                continue;
+            }
+            let capabilities = text(&response);
+            let name = first(&capabilities, "MakeAndModel").unwrap_or(host);
+            let (vendor, model) = name.split_once(' ').unwrap_or((name, ""));
+            devices.push(Device {
+                name: address.clone(),
+                backend: BACKEND.into(),
+                vendor: vendor.to_string(),
+                model: model.to_string(),
+                extra: host.to_string(),
+            });
         }
-        let _ = mdns.shutdown();
         Ok(devices)
     }
 
@@ -566,7 +648,7 @@ mod tests {
         .unwrap()
         .enable_addr_auto();
         mdns.register(service).unwrap();
-        let found = EsclBackend.list_devices().unwrap();
+        let found = EsclBackend::default().list_devices().unwrap();
         let _ = mdns.shutdown();
         let scanner = found
             .iter()
@@ -575,6 +657,49 @@ mod tests {
         assert_eq!(scanner.vendor, "Test");
         assert!(scanner.name.starts_with("http://"), "{}", scanner.name);
         assert!(scanner.name.ends_with(":8123/eSCL"), "{}", scanner.name);
+    }
+
+    #[test]
+    fn typed_addresses_become_escl_addresses() {
+        assert_eq!(
+            normalize_address(" 192.168.1.20 ").as_deref(),
+            Some("http://192.168.1.20/eSCL")
+        );
+        assert_eq!(
+            normalize_address("printer.local:8080/").as_deref(),
+            Some("http://printer.local:8080/eSCL")
+        );
+        assert_eq!(
+            normalize_address("https://10.0.0.5/scan/eSCL").as_deref(),
+            Some("https://10.0.0.5/scan/eSCL")
+        );
+        assert_eq!(normalize_address(""), None);
+        assert_eq!(normalize_address("my scanner"), None);
+        assert_eq!(normalize_address("ftp://10.0.0.5"), None);
+        assert_eq!(host_of("http://192.168.1.20:8080/eSCL"), "192.168.1.20");
+        assert_eq!(host_of("https://[fe80::1]:443/eSCL"), "fe80::1");
+    }
+
+    /// A scanner added by its address is listed with the name it gives itself; one that
+    /// doesn't answer is left out.
+    #[test]
+    fn a_scanner_added_by_address_is_listed() {
+        if !crate::pdf::tool_present("curl") {
+            return;
+        }
+        let (base, _) = fake_scanner(1);
+        let backend = EsclBackend {
+            search: false,
+            addresses: vec![base.clone(), "http://127.0.0.1:9/eSCL".into()],
+        };
+        let devices = backend.list_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, base);
+        assert_eq!(
+            (devices[0].vendor.as_str(), devices[0].model.as_str()),
+            ("Test", "MFC-1000")
+        );
+        assert_eq!(devices[0].extra, "127.0.0.1");
     }
 
     #[test]
@@ -768,13 +893,13 @@ mod tests {
         }
         let (base, log) = fake_scanner(3);
         let device = fake_device(&base);
-        let opts = EsclBackend.query_options(&device).unwrap();
+        let opts = EsclBackend::default().query_options(&device).unwrap();
         assert!(opts.has_adf());
 
         // A stack from the feeder: every page, until the scanner has no more.
         let (events, _) = std::sync::mpsc::channel();
         let stack = request(SOURCE_FEEDER, MODE_GRAY, true, device.clone());
-        let pages = EsclBackend
+        let pages = EsclBackend::default()
             .scan(&stack, CancelToken::new(), events.clone())
             .unwrap();
         assert_eq!(pages.len(), 3);
@@ -785,7 +910,7 @@ mod tests {
 
         // The flatbed: one page, then the job is ended.
         let flat = request(SOURCE_FLATBED, MODE_COLOR, false, device.clone());
-        let pages = EsclBackend
+        let pages = EsclBackend::default()
             .scan(&flat, CancelToken::new(), events.clone())
             .unwrap();
         assert_eq!(pages.len(), 1);
@@ -800,7 +925,7 @@ mod tests {
         cancel.cancel();
         let cancelled = request(SOURCE_FEEDER, MODE_GRAY, true, device);
         assert!(matches!(
-            EsclBackend.scan(&cancelled, cancel, events),
+            EsclBackend::default().scan(&cancelled, cancel, events),
             Err(ScanError::Cancelled)
         ));
         let _ = std::fs::remove_dir_all(&cancelled.output_dir);
@@ -815,7 +940,7 @@ mod tests {
         let (base, _) = fake_scanner(0);
         let empty = request(SOURCE_FEEDER, MODE_GRAY, true, fake_device(&base));
         assert!(matches!(
-            EsclBackend.scan(&empty, CancelToken::new(), events.clone()),
+            EsclBackend::default().scan(&empty, CancelToken::new(), events.clone()),
             Err(ScanError::EmptyFeeder)
         ));
         let _ = std::fs::remove_dir_all(&empty.output_dir);
@@ -823,7 +948,7 @@ mod tests {
         // Nothing listens on port 9 (discard).
         let gone = fake_device("http://127.0.0.1:9/eSCL");
         assert!(matches!(
-            EsclBackend.query_options(&gone),
+            EsclBackend::default().query_options(&gone),
             Err(ScanError::DeviceNotFound(_))
         ));
     }

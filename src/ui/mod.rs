@@ -185,6 +185,8 @@ pub struct ScanApp {
     adjusting: bool,
     /// One-click scan: when the scan is done, the PDF is made and delivered right away.
     quick: bool,
+    /// The address being typed in Settings to add a network scanner.
+    new_address: String,
     /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
     clear_after_pdf: bool,
 
@@ -230,7 +232,8 @@ impl ScanApp {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(e.to_string())),
         };
-        let backend = crate::scanner::platform_backend(config.network_scanners);
+        let backend =
+            crate::scanner::platform_backend(config.network_scanners, &config.network_addresses);
         crate::i18n::set_language(&config.language);
         let tool_status = pdf::check_tools();
         let temp_root = make_temp_dir().unwrap_or_else(|_| std::env::temp_dir().join("papercrab"));
@@ -260,6 +263,7 @@ impl ScanApp {
             redo: Vec::new(),
             adjusting: false,
             quick: false,
+            new_address: String::new(),
             clear_after_pdf: false,
             scan: None,
             pending_scan: PendingScan::None,
@@ -292,6 +296,18 @@ impl ScanApp {
             app.check_for_update();
         }
         app
+    }
+
+    /// The network scanner settings changed: search again with them.
+    fn network_changed(&mut self) {
+        self.backend = crate::scanner::platform_backend(
+            self.config.network_scanners,
+            &self.config.network_addresses,
+        );
+        if let Err(error) = self.config.save() {
+            self.error = Some(error.to_string());
+        }
+        self.reload_devices();
     }
 
     fn check_for_update(&mut self) {
@@ -2680,11 +2696,7 @@ impl ScanApp {
                             .checkbox(&mut self.config.network_scanners, t("Find network scanners without a driver"))
                             .changed()
                         {
-                            self.backend = crate::scanner::platform_backend(self.config.network_scanners);
-                            if let Err(error) = self.config.save() {
-                                self.error = Some(error.to_string());
-                            }
-                            self.reload_devices();
+                            self.network_changed();
                         }
                         wrapped_label(
                             ui,
@@ -2695,6 +2707,51 @@ impl ScanApp {
                             })
                             .size(10.5)
                             .color(MUTED),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(t("Add a network scanner by its address")).size(11.5));
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            let field = ui.add(
+                                egui::TextEdit::singleline(&mut self.new_address)
+                                    .desired_width((ui.available_width() - 70.0).max(80.0))
+                                    .hint_text("192.168.1.20"),
+                            );
+                            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button(t("Add")).clicked() || enter {
+                                match crate::scanner::escl::normalize_address(&self.new_address) {
+                                    Some(address) => {
+                                        if !self.config.network_addresses.contains(&address) {
+                                            self.config.network_addresses.push(address);
+                                            changed = true;
+                                        }
+                                        self.new_address.clear();
+                                    }
+                                    None => self.error = Some(t("That is not a scanner address. Enter its IP address or host name, like 192.168.1.20.").into()),
+                                }
+                            }
+                        });
+                        let mut remove = None;
+                        for (index, address) in self.config.network_addresses.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(address).size(10.5).color(MUTED));
+                                if ui.small_button("×").on_hover_text(t("Remove")).clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                        if let Some(index) = remove {
+                            self.config.network_addresses.remove(index);
+                            changed = true;
+                        }
+                        if changed {
+                            self.network_changed();
+                        }
+                        wrapped_label(
+                            ui,
+                            RichText::new(t("For AirScan/eSCL scanners that aren't found on their own, such as one in another part of the network."))
+                                .size(10.5)
+                                .color(MUTED),
                         );
                     });
                     ui.add_space(14.0);

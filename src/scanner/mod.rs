@@ -24,14 +24,19 @@ use options::DeviceOptions;
 pub const SYSTEM: &str = if cfg!(windows) { "WIA" } else { "SANE" };
 
 /// The backends for this platform: Windows Image Acquisition on Windows, SANE elsewhere, and
-/// with `network` also scanners found on the network directly (eSCL).
-pub fn platform_backend(network: bool) -> Arc<dyn ScannerBackend> {
+/// with `network` also scanners found on the network directly (eSCL), and those added by
+/// their address.
+pub fn platform_backend(network: bool, addresses: &[String]) -> Arc<dyn ScannerBackend> {
     #[cfg(windows)]
     let system: Arc<dyn ScannerBackend> = Arc::new(wia::WiaBackend);
     #[cfg(not(windows))]
     let system: Arc<dyn ScannerBackend> = Arc::new(scanimage::ScanimageBackend::new());
-    if network {
-        Arc::new(WithNetwork { system })
+    if network || !addresses.is_empty() {
+        let escl = escl::EsclBackend {
+            search: network,
+            addresses: addresses.to_vec(),
+        };
+        Arc::new(WithNetwork { system, escl })
     } else {
         system
     }
@@ -40,12 +45,13 @@ pub fn platform_backend(network: bool) -> Arc<dyn ScannerBackend> {
 /// The system's scanners together with those the eSCL backend finds on the network.
 struct WithNetwork {
     system: Arc<dyn ScannerBackend>,
+    escl: escl::EsclBackend,
 }
 
 impl WithNetwork {
     fn backend_of(&self, device: &Device) -> &dyn ScannerBackend {
         if device.backend == escl::BACKEND {
-            &escl::EsclBackend
+            &self.escl
         } else {
             self.system.as_ref()
         }
@@ -57,7 +63,7 @@ impl ScannerBackend for WithNetwork {
     /// nothing found at all, the system's error is the one to show.
     fn list_devices(&self) -> Result<Vec<Device>, crate::error::ScanError> {
         let (system, network) = std::thread::scope(|scope| {
-            let network = scope.spawn(|| escl::EsclBackend.list_devices());
+            let network = scope.spawn(|| self.escl.list_devices());
             (self.system.list_devices(), network.join())
         });
         let network = network.ok().and_then(Result::ok).unwrap_or_default();

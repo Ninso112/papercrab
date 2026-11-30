@@ -89,6 +89,9 @@ pub struct Config {
     /// Linux, where SANE's airscan backend finds the same scanners.
     #[serde(default = "default_network_scanners")]
     pub network_scanners: bool,
+    /// Network scanners added by hand, as eSCL addresses.
+    #[serde(default)]
+    pub network_addresses: Vec<String>,
     /// Start a new PDF at each blank separator sheet.
     #[serde(default)]
     pub split_at_blank: bool,
@@ -156,6 +159,7 @@ impl Default for Config {
             rotate_pages: false,
             name_from_content: false,
             network_scanners: default_network_scanners(),
+            network_addresses: Vec::new(),
             split_at_blank: false,
             straighten: false,
             trim_borders: false,
