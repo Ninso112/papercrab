@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Papercrab
+GenericName=Document Scanner
+GenericName[de]=Dokumentenscanner
+Comment=Scan paper stacks into searchable PDFs
+Comment[de]=Papierstapel als durchsuchbare PDFs scannen
+Exec=papercrab
+Icon=papercrab
+Terminal=false
+Categories=Graphics;Scanning;Office;
+Keywords=scanner;scan;sane;pdf;ocr;paperless;
+StartupWMClass=papercrab

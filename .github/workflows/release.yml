@@ -1,0 +1,59 @@
+name: Release
+
+# On a tag v<version>: tests, then builds the Linux download (linux/package.sh) and publishes it
+# as a GitHub release, which linux/install.sh fetches. Built on Ubuntu 22.04, so the binary
+# runs on glibc 2.35 and newer. Run by hand, it only builds the download, as an artifact.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+      # The tag has to match Cargo.toml, so the download's name says what it is.
+      - name: Version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked
+          linux/package.sh target/release/papercrab "$VERSION" out
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: papercrab-${{ env.VERSION }}-linux-x86_64
+          path: out/*.tar.gz
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/*.tar.gz --verify-tag --title "Papercrab $VERSION" --generate-notes

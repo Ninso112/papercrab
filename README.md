@@ -13,6 +13,7 @@
   </p>
 
   <p>
+    <a href="https://github.com/Ninso112/papercrab/releases/latest">Download</a> ·
     <a href="#features">Features</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#usage">Usage</a> ·
@@ -74,7 +75,18 @@
 
 ## Installation
 
-Papercrab is built from source for now (see [Building from source](#building-from-source)). It needs these tools at runtime, shown here for Arch Linux:
+```sh
+curl -fsSL https://raw.githubusercontent.com/Ninso112/papercrab/main/linux/install.sh | sh
+```
+
+This installs Papercrab for your user (no root) in `~/.local/lib/papercrab`, with a `papercrab` command and an app menu entry. If SANE, `img2pdf`, OCRmyPDF, the English and German text recognition data or libraries the app needs are missing, it installs them too with `pacman` or `apt` (that step asks for your password). Run it again to update. To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
+
+You can also download `papercrab-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/Ninso112/papercrab/releases/latest), extract it and run `./install.sh`. The download runs on x86-64 distributions with glibc 2.35 (Ubuntu 22.04) or newer.
+
+<details>
+<summary><b>Installing the tools by hand</b> (other distributions, or building from source)</summary>
+
+On Arch Linux:
 
 ```bash
 # SANE, including driverless network scanners (eSCL/WSD)
@@ -83,10 +95,13 @@ sudo pacman -S sane sane-airscan
 # PDF and OCR (OCR is optional: without it a normal PDF is written)
 sudo pacman -S img2pdf
 sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu
-
-# File dialogs on Wayland
-sudo pacman -S xdg-desktop-portal xdg-desktop-portal-hyprland   # on Hyprland
 ```
+
+On Debian and Ubuntu: `sudo apt install sane-utils sane-airscan img2pdf ocrmypdf tesseract-ocr-eng tesseract-ocr-deu libxkbcommon-x11-0`.
+
+</details>
+
+File dialogs on Wayland go through the desktop portal: `xdg-desktop-portal` with your desktop's backend (on Hyprland, `xdg-desktop-portal-hyprland`). Most desktops have it already.
 
 ### Scanner drivers
 
@@ -207,6 +222,7 @@ src/
     blank.rs       # blank page heuristic
   ui/              # egui/eframe GUI, theme, drawn icons
 tests/fixtures/    # real scanimage -A outputs from several backends
+linux/             # install.sh, the menu entry, package.sh (packs the release download)
 ```
 
 Scanner access sits behind the `scanner::backend::ScannerBackend` trait, so the `scanimage` subprocess backend can later be replaced by libsane over FFI without touching the GUI.

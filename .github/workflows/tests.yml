@@ -53,7 +53,7 @@ jobs:
 
   # The real tools instead of fixtures: scans from SANE's virtual `test` device through
   # scanimage (flatbed, a feeder stack that runs empty, cancelling), then img2pdf and
-  # ocrmypdf. Then the app itself starts on a virtual display and draws its window.
+  # ocrmypdf. Then linux/install.sh installs the app, which starts on a virtual display.
   end-to-end:
     runs-on: ubuntu-latest
     steps:
@@ -80,11 +80,20 @@ jobs:
           scanimage -L
           cargo test --locked -- --ignored
 
-      - name: Start the app
+      # Installs the download the release makes, the way users do, then starts the installed
+      # app on a virtual display: it has to draw its window and save a screenshot.
+      - name: Install and start the app
         run: |
           cargo build --locked
-          xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/papercrab --screenshot screenshot.png
+          tgz=$(linux/package.sh target/debug/papercrab test "$RUNNER_TEMP/out")
+          tar -xzf "$tgz" -C "$RUNNER_TEMP/out"
+          "$RUNNER_TEMP"/out/papercrab-test-linux-*/install.sh
+          test -f ~/.local/share/applications/papercrab.desktop
+          test -f ~/.local/share/icons/hicolor/256x256/apps/papercrab.png
+          xvfb-run -a -s "-screen 0 1280x800x24" ~/.local/bin/papercrab --screenshot screenshot.png
           test -s screenshot.png
+          ~/.local/lib/papercrab/install.sh --uninstall
+          test ! -e ~/.local/bin/papercrab
 
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
