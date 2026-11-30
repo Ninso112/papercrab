@@ -69,7 +69,8 @@ src/
     interleave.rs  # two-pass duplex interleaving
     blank.rs       # blank page heuristic, splitting stacks at blank sheets
     buttons.rs     # the scanner's own buttons (SANE hardware options)
-  ui/              # egui/eframe GUI, theme, drawn icons
+  ui/              # egui/eframe GUI: mod.rs, archive.rs (the archive section), palette.rs
+                   # (Ctrl+K), theme, drawn icons
 locales/           # one file per language: English text = translation
 tests/fixtures/    # real scanimage -A outputs from several backends
 linux/             # install.sh, the menu entry, package.sh, deb.sh, arch.sh (the downloads)
