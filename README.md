@@ -67,6 +67,9 @@ And for every day:
 
 - **Profiles** bring back your scanner, source, mode and resolution in one click.
 - **Add files:** images and PDFs join the stack as pages, from the button or dropped on the window.
+- **Zoom** into the preview with the mouse wheel, at the scan's full resolution, and read a page's **text** to copy from it.
+- **Several receipts at once:** lay them on the glass apart from each other, scan once, and **Split** makes one page of each.
+- **Save as images** (PNG, JPEG, TIFF) instead of a PDF, and give a PDF a **title, keywords, an author and a password**.
 - **Keyboard shortcuts** for scanning, saving, rotating, deleting and undo (listed in *Settings*).
 - **The button on the scanner** can start a scan, on scanners whose driver reports it.
 - **Recent PDFs** in the sidebar: click to open one, or show its folder.
@@ -106,7 +109,7 @@ On other distributions, install the tools yourself. On Arch Linux that is:
 ```sh
 sudo pacman -S sane sane-airscan                                          # scanning
 sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu tesseract-data-osd   # optional: searchable PDFs
-sudo pacman -S poppler                                                    # optional: adding pages from PDFs
+sudo pacman -S poppler qpdf                                               # optional: adding pages from PDFs, PDF passwords
 ```
 
 File dialogs on Wayland go through the desktop portal: `xdg-desktop-portal` with your desktop's backend (on Hyprland, `xdg-desktop-portal-hyprland`). Most desktops have it already.
@@ -258,6 +261,8 @@ Tests, the project's layout and how to send a change are in [Contributing to Pap
 
 - **Blank pages** are found by counting dark "ink" inside a 5 % margin. If it misjudges your paper, the thresholds are in [`src/scanner/blank.rs`](src/scanner/blank.rs).
 - **Straightening** corrects tilts of up to 6°. It looks for the angle at which the text lines run level, so it needs lines of text on the page; photos and nearly empty pages are left alone.
+- **Split** finds items by the empty space between them, so they have to lie at least a centimetre apart, and a page with large gaps in it can come apart too. Undo puts it back.
+- **A password** protects a PDF with AES-256 through `qpdf`. It is kept only while the app runs, and PDFs that go to Paperless are never protected, because Paperless couldn't read them. PDF/A and a password exclude each other: a protected PDF is no longer PDF/A.
 - **Names from the content** take the first date and the first line of text that OCR reads. That is right for most letters and wrong for some; the name from the file name pattern is used when nothing is found.
 - **Turning pages the right way up** goes by the text on them, so it needs OCR and a few lines of text.
 - **The scanner's button** works where the SANE driver reports buttons as options (`scanimage -A` marks them `[hardware]`). Brother's drivers don't; Windows and network scanners aren't asked.

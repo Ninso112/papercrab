@@ -46,6 +46,7 @@ src/
   image_ops.rs     # straighten, trim dark borders, brightness and contrast
   import.rs        # pages from image files and PDFs
   selection.rs     # picking several pages (Ctrl+click, Shift+click)
+  zoom.rs          # the zoomed view on a page in the preview
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
   pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
