@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod image_ops;
 mod import;
+mod outbox;
 mod pdf;
 mod scanner;
 mod selection;

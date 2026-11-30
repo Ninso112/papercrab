@@ -155,6 +155,10 @@ enum Delivery {
     Folder(PathBuf),
     /// Image files instead of a PDF, one per page, in the format of this file's extension.
     Images(PathBuf),
+    /// The printer (`None`: the default one), this many copies.
+    Print(Option<String>, u32),
+    /// A new message in the mail program, the PDFs kept in this folder for it.
+    Mail(PathBuf),
 }
 
 pub struct ScanApp {
@@ -193,7 +197,7 @@ pub struct ScanApp {
     /// A brightness/contrast slider is being moved (one undo step for the whole move).
     adjusting: bool,
     /// One-click scan: when the scan is done, the PDF is made and delivered right away.
-    quick: bool,
+    quick: Option<Delivery>,
     /// Cropping in the preview: the page it is for (its id) and the frame drawn so far, as
     /// fractions of the page (`image_ops::crop_to`).
     crop: Option<(u64, Option<[f32; 4]>)>,
@@ -231,6 +235,10 @@ pub struct ScanApp {
     /// Reading the selected page's text (Tesseract), and the text read, shown in a window.
     text_job: Option<Receiver<Result<String, String>>>,
     page_text: Option<String>,
+    /// How many copies the copier and Print make.
+    copies: u32,
+    /// The printers CUPS knows and its default, read at the start.
+    printers: (Vec<String>, Option<String>),
     /// The address being typed in Settings to add a network scanner.
     new_address: String,
     /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
@@ -309,7 +317,7 @@ impl ScanApp {
             undo: Vec::new(),
             redo: Vec::new(),
             adjusting: false,
-            quick: false,
+            quick: None,
             crop: None,
             session: None,
             session_dir: None,
@@ -329,6 +337,12 @@ impl ScanApp {
             text_job: None,
             page_text: None,
             button_watch: None,
+            copies: 1,
+            printers: if crate::outbox::CAN_PRINT && screenshot_path.is_none() {
+                crate::outbox::printers()
+            } else {
+                Default::default()
+            },
             new_address: String::new(),
             clear_after_pdf: false,
             scan: None,
@@ -972,7 +986,7 @@ impl ScanApp {
         }
         self.error = None;
         if kind == PendingScan::Fronts {
-            self.quick = false;
+            self.quick = None;
         }
         // The watch has to let go of the scanner before the scan opens it.
         if let Some((_, watch)) = self.button_watch.take() {
@@ -1050,22 +1064,33 @@ impl ScanApp {
 
     /// Scans and, when the scan is done, makes the PDF and delivers it without further clicks.
     fn start_quick_scan(&mut self) {
-        if self.quick_delivery().is_none() {
-            return;
+        if let Some(delivery) = self.quick_delivery() {
+            self.start_scan_then(delivery);
         }
+    }
+
+    /// Scans, and when the scan is done delivers it as `delivery` says.
+    fn start_scan_then(&mut self, delivery: Delivery) {
         self.start_scan(PendingScan::Fronts);
-        self.quick = self.scanning;
+        if self.scanning {
+            self.quick = Some(delivery);
+        }
+    }
+
+    /// The copier: scans and prints, on the printer chosen in Settings.
+    fn start_copy(&mut self) {
+        let printer = self.config.printer.clone();
+        self.start_scan_then(Delivery::Print(printer, self.copies));
     }
 
     /// After a scan: a one-click scan goes on to the PDF, unless the back sides of a two-pass
     /// duplex scan are still to come.
     fn after_scan(&mut self, kind: PendingScan) {
         let backs_to_come = kind == PendingScan::Fronts && !self.pending_fronts.is_empty();
-        if !self.quick || backs_to_come || self.pages.is_empty() {
+        if self.quick.is_none() || backs_to_come || self.pages.is_empty() {
             return;
         }
-        self.quick = false;
-        if let Some(delivery) = self.quick_delivery() {
+        if let Some(delivery) = self.quick.take() {
             self.start_pdf_job(self.config.filename_for_now(), delivery);
             self.clear_after_pdf = self.pdf_job.is_some();
         }
@@ -1104,7 +1129,7 @@ impl ScanApp {
                         }
                     }
                     ScanOutcome::Err(error) => {
-                        self.quick = false;
+                        self.quick = None;
                         if !matches!(error, crate::error::ScanError::Cancelled) {
                             self.error = Some(error.to_string());
                             self.status = t("Scan failed").into();
@@ -1424,6 +1449,10 @@ impl ScanApp {
         if matches!(delivery, Delivery::Paperless(_)) {
             options.password = None;
         }
+        // On paper, neither the text layer nor a password help, and OCR takes time.
+        if matches!(delivery, Delivery::Print(..)) {
+            (options.ocr_enabled, options.pdfa, options.password) = (false, false, None);
+        }
         let job_dir = self
             .temp_root
             .join(format!("pdf-{}", chrono::Utc::now().timestamp_millis()));
@@ -1488,6 +1517,14 @@ impl ScanApp {
                         Delivery::Paperless(dir) | Delivery::Folder(dir) => {
                             pdf::send_to_paperless(&pdf_path, dir).map_err(|e| e.to_string())?
                         }
+                        Delivery::Print(printer, copies) => {
+                            crate::outbox::print(&pdf_path, printer.as_deref(), *copies)?;
+                            pdf_path.clone()
+                        }
+                        Delivery::Mail(dir) => {
+                            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                            pdf::send_to_paperless(&pdf_path, dir).map_err(|e| e.to_string())?
+                        }
                         Delivery::Images(_) => unreachable!("handled above"),
                     });
                 }
@@ -1501,6 +1538,15 @@ impl ScanApp {
                         files[0].display()
                     ),
                     (Delivery::Images(_), _) => unreachable!("handled above"),
+                    (Delivery::Print(..), _) => tf!("{} PDF(s) sent to the printer.", files.len()),
+                    (Delivery::Mail(_), _) => {
+                        let subject = files[0]
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        crate::outbox::email(&files, &subject)?;
+                        tf!("{} PDF(s) handed to the mail program.", files.len())
+                    }
                     (Delivery::Paperless(_), [file]) => {
                         tf!("Sent to Paperless: {}", file.display())
                     }
@@ -1527,7 +1573,10 @@ impl ScanApp {
                 // Title and keywords were this document's; the password stays for the next.
                 self.doc_title.clear();
                 self.doc_keywords.clear();
-                self.config.remember_files(&files);
+                // Printed copies and mail attachments are no files the user keeps.
+                if !files.iter().any(|f| f.starts_with(&self.temp_root)) {
+                    self.config.remember_files(&files);
+                }
                 if let Err(error) = self.config.save() {
                     self.error = Some(error.to_string());
                 }
@@ -1595,6 +1644,25 @@ impl ScanApp {
             output.set_extension("pdf");
         }
         self.start_pdf_job(suggested, Delivery::File(output));
+    }
+
+    /// Prints the stack: one PDF per document, on the printer chosen in Settings.
+    fn print_pages(&mut self) {
+        if self.pdf_job.is_none() {
+            let printer = self.config.printer.clone();
+            self.start_pdf_job(
+                self.config.filename_for_now(),
+                Delivery::Print(printer, self.copies),
+            );
+        }
+    }
+
+    /// Makes the PDF and opens a new message with it attached.
+    fn email_pages(&mut self) {
+        if self.pdf_job.is_none() {
+            let dir = self.temp_root.join("mail");
+            self.start_pdf_job(self.config.filename_for_now(), Delivery::Mail(dir));
+        }
     }
 
     /// Asks where, and saves the pages as image files (PNG, JPEG or TIFF by the name's ending).
@@ -2585,17 +2653,49 @@ impl ScanApp {
                                 t("Set a Paperless or target folder in Settings to scan and save with one click."),
                             ),
                         };
-                        if ui
-                            .add_enabled(
-                                self.current_device().is_some() && self.quick_delivery().is_some(),
-                                theme::secondary(quick_text),
-                            )
-                            .on_hover_text(quick_hint)
-                            .on_disabled_hover_text(quick_hint)
-                            .clicked()
-                        {
-                            self.start_quick_scan();
-                        }
+                        // The one-click scan and the copier share a row under the scan button.
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.current_device().is_some() && self.quick_delivery().is_some(),
+                                    theme::secondary(quick_text),
+                                )
+                                .on_hover_text(quick_hint)
+                                .on_disabled_hover_text(quick_hint)
+                                .clicked()
+                            {
+                                self.start_quick_scan();
+                            }
+                            if crate::outbox::CAN_PRINT {
+                                let printer = self
+                                    .config
+                                    .printer
+                                    .clone()
+                                    .or_else(|| self.printers.1.clone());
+                                let hint = match &printer {
+                                    Some(printer) => tf!("Scans and prints on {}, like a copier.", printer),
+                                    None => t("No printer found. Set one up in your system's printer settings.").to_string(),
+                                };
+                                if ui
+                                    .add_enabled(
+                                        self.current_device().is_some() && printer.is_some(),
+                                        theme::secondary(t("Copy")),
+                                    )
+                                    .on_hover_text(&hint)
+                                    .on_disabled_hover_text(&hint)
+                                    .clicked()
+                                {
+                                    self.start_copy();
+                                }
+                                ui.add(
+                                    egui::DragValue::new(&mut self.copies)
+                                        .range(1..=99)
+                                        .suffix(t(" ×")),
+                                )
+                                .on_hover_text(t("Copies"));
+                            }
+                        });
                     }
 
                     if self.source_kind == SourceKind::Flatbed
@@ -3457,6 +3557,27 @@ impl ScanApp {
                                 }
                             }
                         });
+                        if crate::outbox::CAN_PRINT {
+                            ui.horizontal(|ui| {
+                                ui.label(t("Printer"));
+                                let (printers, default) = &self.printers;
+                                let shown = match &self.config.printer {
+                                    Some(printer) => printer.clone(),
+                                    None => match default {
+                                        Some(default) => tf!("System default ({})", default),
+                                        None => t("System default").to_string(),
+                                    },
+                                };
+                                egui::ComboBox::from_id_salt("printer")
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut self.config.printer, None, t("System default"));
+                                        for printer in printers {
+                                            ui.selectable_value(&mut self.config.printer, Some(printer.clone()), printer);
+                                        }
+                                    });
+                            });
+                        }
                         ui.add_space(10.0);
                         ui.label(t("File name pattern"));
                         ui.add(
@@ -3972,16 +4093,40 @@ impl ScanApp {
                         {
                             self.save_pdf_dialog();
                         }
-                        if ui
-                            .add_enabled(
-                                !self.pages.is_empty() && self.pdf_job.is_none(),
-                                theme::secondary(t("Save as images")),
-                            )
-                            .on_hover_text(t("One PNG, JPEG or TIFF file per page"))
-                            .clicked()
-                        {
-                            self.save_images_dialog();
-                        }
+                        let ready = !self.pages.is_empty() && self.pdf_job.is_none();
+                        ui.add_enabled_ui(ready, |ui| {
+                            ui.menu_button(t("More…"), |ui| {
+                                if crate::outbox::CAN_PRINT
+                                    && ui
+                                        .button(tf!("Print ({} copies)", self.copies))
+                                        .on_hover_text(t("Prints the pages; the printer and the number of copies are set in Settings and on the scan page."))
+                                        .clicked()
+                                {
+                                    self.print_pages();
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(t("Send by email"))
+                                    .on_hover_text(if cfg!(windows) {
+                                        t("Makes the PDF and shows it in its folder, to drag into a message.")
+                                    } else {
+                                        t("Makes the PDF and opens a new message in your mail program with it attached.")
+                                    })
+                                    .clicked()
+                                {
+                                    self.email_pages();
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(t("Save as images"))
+                                    .on_hover_text(t("One PNG, JPEG or TIFF file per page"))
+                                    .clicked()
+                                {
+                                    self.save_images_dialog();
+                                    ui.close();
+                                }
+                            });
+                        });
                         if ui
                             .add(theme::secondary(t("Details…")))
                             .on_hover_text(t("Title, keywords, author and password of the PDF"))
