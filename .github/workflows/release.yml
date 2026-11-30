@@ -1,59 +1,111 @@
 name: Release
 
-# On a tag v<version>: tests, then builds the Linux download (linux/package.sh) and publishes it
-# as a GitHub release, which linux/install.sh fetches. Built on Ubuntu 22.04, so the binary
-# runs on glibc 2.35 and newer. Run by hand, it only builds the download, as an artifact.
+# Builds the Linux download (linux/package.sh) on Ubuntu 22.04, so it runs on glibc 2.35 and
+# newer, and publishes it as a GitHub release, which linux/install.sh and the app's updater
+# (src/update.rs) fetch.
+#
+# Stable: on a tag v<version>, which has to match Cargo.toml.
+# Nightly: every night, if the app (src, assets, linux, Cargo.*) changed since the last
+# release or nightly, as prerelease v<version>-nightly.<date>, named after the version it
+# leads up to (.github/scripts/version.sh), with the commits since then as its notes. Only
+# the newest few nightlies are kept. The app's nightly channel reads those.
+# Run by hand, it builds the download as an artifact, or with "nightly" publishes a nightly.
 on:
   push:
     tags: ["v*"]
+  schedule:
+    # Off the hour: GitHub delays or drops scheduled runs near it.
+    - cron: "47 1 * * *"
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: "Publish a nightly from this branch"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  KEEP_NIGHTLIES: 3
 
 jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-
-      # The tag has to match Cargo.toml, so the download's name says what it is.
       - name: Version
+        id: v
+        env:
+          NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly == true }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          bash .github/scripts/version.sh
+          version=$(grep -m1 '^version=' "$GITHUB_OUTPUT" | cut -d= -f2 || true)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.v.outputs.skip != 'true'
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.v.outputs.skip != 'true'
+
+      - name: Install libraries
+        if: steps.v.outputs.skip != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
       - name: Test
+        if: steps.v.outputs.skip != 'true'
         run: cargo test --locked
 
+      # PAPERCRAB_VERSION is the version the app reports and compares updates against.
       - name: Build
+        if: steps.v.outputs.skip != 'true'
+        env:
+          PAPERCRAB_VERSION: ${{ steps.v.outputs.version }}
         run: |
           cargo build --release --locked
-          linux/package.sh target/release/papercrab "$VERSION" out
+          test "$(target/release/papercrab --version)" = "papercrab $PAPERCRAB_VERSION"
+          linux/package.sh target/release/papercrab "$PAPERCRAB_VERSION" out
 
       - uses: actions/upload-artifact@v5
+        if: steps.v.outputs.skip != 'true'
         with:
-          name: papercrab-${{ env.VERSION }}-linux-x86_64
+          name: papercrab-${{ steps.v.outputs.version }}-linux-x86_64
           path: out/*.tar.gz
 
       - name: Publish the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/*.tar.gz --verify-tag --title "Papercrab $VERSION" --generate-notes
+          VERSION: ${{ steps.v.outputs.version }}
+        run: gh release create "v$VERSION" out/*.tar.gz --verify-tag --latest --title "Papercrab $VERSION" --generate-notes
+
+      - name: Publish the nightly
+        if: steps.v.outputs.nightly == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+          {
+            echo "Nightly build of \`$(git rev-parse --short HEAD)\`. It can have bugs; the stable channel gets tested releases."
+            echo
+            echo "## Changes${prev:+ since $prev}"
+            echo
+            git log --format='- %s (%h)' ${prev:+"$prev"..}HEAD
+          } > notes.md
+          gh release create "v$VERSION" out/*.tar.gz --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Papercrab $VERSION" --notes-file notes.md
+          # Keep only the newest nightlies, with their tags.
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq "[.[] | select(.isPrerelease and (.tagName | contains(\"-nightly.\")))] | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLIES:] | .[].tagName" |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

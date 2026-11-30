@@ -80,9 +80,19 @@ pub struct Config {
     /// UI language: "en" (default) or "de".
     #[serde(default = "default_language")]
     pub language: String,
+    /// Update channel: "stable" (default) or "nightly".
+    #[serde(default)]
+    pub update_channel: crate::update::Channel,
+    /// Look for an update when the app starts.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
     /// Gespeicherte Geräteprofile.
     #[serde(default)]
     pub profiles: Vec<DeviceProfile>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_language() -> String {
@@ -107,6 +117,8 @@ impl Default for Config {
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
             language: default_language(),
+            update_channel: Default::default(),
+            check_updates: true,
             profiles: Vec::new(),
         }
     }

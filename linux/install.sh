@@ -8,6 +8,8 @@
 # release first:
 #   curl -fsSL https://raw.githubusercontent.com/Ninso112/papercrab/main/linux/install.sh | sh
 # Running it again updates Papercrab. `install.sh --uninstall` removes it again.
+# The app updates itself with `install.sh --update` from the new download: the same install,
+# without the package step (no password prompt from inside the app).
 set -e
 
 repo=Ninso112/papercrab
@@ -59,6 +61,11 @@ for png in "$here"/icons/*/apps/papercrab.png; do
     cp "$png" "$icons/$size/apps/papercrab.png"
 done
 refresh
+
+if [ "$1" = "--update" ]; then
+    echo "Papercrab is updated."
+    exit 0
+fi
 
 # Tools Papercrab runs, the OCR languages, and libraries the binary needs: what eframe loads
 # at run time (libxkbcommon-x11 on X11, OpenGL) isn't in ldd's list, so ask ldconfig.

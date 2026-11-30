@@ -159,3 +159,61 @@ fn scanned_pages_become_a_pdf_with_the_right_page_size() {
     pdf_bytes(&ocr);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The updater's install step on a download packed like a release: fetched with curl (here
+/// from a file:// URL), checked against its digest, installed by its own `install.sh
+/// --update` into a throwaway HOME. The packed "binary" is this test binary.
+#[test]
+#[ignore = "changes HOME for the whole test process"]
+fn update_installs_a_download_with_its_own_installer() {
+    use crate::update::{install, Release};
+
+    let root = make_temp_dir().unwrap();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // install.sh installs into $HOME; nothing else in this process reads it.
+    std::env::set_var("HOME", &home);
+    std::env::remove_var("XDG_DATA_HOME");
+
+    let exe = std::env::current_exe().unwrap();
+    let packed = std::process::Command::new("linux/package.sh")
+        .arg(&exe)
+        .arg("9.9.9")
+        .arg(root.join("out"))
+        .output()
+        .unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    let archive = String::from_utf8(packed.stdout).unwrap().trim().to_string();
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    let sum = String::from_utf8(sum.stdout).unwrap();
+    let release = |digest: &str| Release {
+        version: "9.9.9".into(),
+        url: format!("file://{archive}"),
+        digest: Some(format!("sha256:{digest}")),
+    };
+
+    let damaged = install(&release("0000")).unwrap_err();
+    assert!(
+        damaged.contains("checksum") || damaged.contains("Prüfsumme"),
+        "{damaged}"
+    );
+    assert!(!home.join(".local/lib/papercrab").exists());
+
+    install(&release(sum.split_whitespace().next().unwrap())).unwrap();
+    let lib = home.join(".local/lib/papercrab");
+    assert_eq!(
+        std::fs::read(lib.join("papercrab")).unwrap(),
+        std::fs::read(&exe).unwrap()
+    );
+    assert!(
+        lib.join("install.sh").is_file(),
+        "lets the next update find it"
+    );
+    assert!(home
+        .join(".local/share/applications/papercrab.desktop")
+        .is_file());
+    let _ = std::fs::remove_dir_all(root);
+}

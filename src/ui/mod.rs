@@ -24,6 +24,7 @@ use crate::scanner::options::{
 };
 use crate::scanner::scan::{make_temp_dir, spawn_scan, ScanHandle, ScanOutcome, ScannedPage};
 use crate::scanner::scanimage::ScanimageBackend;
+use crate::update::{self, Channel, Release};
 
 use icons::Icon;
 use theme::{
@@ -110,6 +111,19 @@ fn spawn_job<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Rec
     rx
 }
 
+/// Where the update check or install stands.
+#[derive(Clone, Debug, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    Installing(String),
+    /// Installed this version; it starts with the next launch.
+    Installed(String),
+    Failed(String),
+}
+
 #[derive(Clone)]
 struct Page {
     id: u64,
@@ -160,6 +174,10 @@ pub struct ScanApp {
     view: View,
 
     tool_status: Vec<pdf::ToolStatus>,
+    update: UpdateState,
+    update_job: Option<Receiver<UpdateState>>,
+    /// Where install.sh put this copy; `None` = can't update itself.
+    install_dir: Option<PathBuf>,
     paperless_dir: Option<PathBuf>,
     target_dir: Option<PathBuf>,
     ocr_enabled: bool,
@@ -221,6 +239,9 @@ impl ScanApp {
             make_default: false,
             view: View::Scan,
             tool_status,
+            update: UpdateState::Idle,
+            update_job: None,
+            install_dir: update::install_dir(),
             paperless_dir: config.paperless_consume_dir.clone(),
             target_dir: config.target_dir.clone(),
             ocr_enabled: config.ocr_enabled,
@@ -235,7 +256,76 @@ impl ScanApp {
             logo: None,
         };
         app.reload_devices();
+        if app.config.check_updates && app.screenshot_path.is_none() {
+            app.check_for_update();
+        }
         app
+    }
+
+    fn check_for_update(&mut self) {
+        if self.update_job.is_some() {
+            return;
+        }
+        let channel = self.config.update_channel;
+        self.update = UpdateState::Checking;
+        self.update_job = Some(spawn_job(move || match update::check(channel) {
+            Ok(Some(release)) => UpdateState::Available(release),
+            Ok(None) => UpdateState::UpToDate,
+            Err(error) => UpdateState::Failed(error),
+        }));
+    }
+
+    fn install_update(&mut self, release: Release) {
+        if self.update_job.is_some() {
+            return;
+        }
+        self.update = UpdateState::Installing(release.version.clone());
+        self.update_job = Some(spawn_job(move || match update::install(&release) {
+            Ok(()) => UpdateState::Installed(release.version),
+            Err(error) => UpdateState::Failed(error),
+        }));
+    }
+
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(state) => {
+                self.update_job = None;
+                self.update = state;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.update_job = None;
+                self.update = UpdateState::Failed(
+                    t(
+                        "The update ended unexpectedly.",
+                        "Das Update wurde unerwartet beendet.",
+                    )
+                    .into(),
+                );
+            }
+        }
+    }
+
+    fn set_update_channel(&mut self, channel: Channel) {
+        if self.config.update_channel == channel {
+            return;
+        }
+        self.config.update_channel = channel;
+        if let Err(error) = self.config.save() {
+            self.error = Some(error.to_string());
+        }
+        if matches!(
+            self.update,
+            UpdateState::Installing(_) | UpdateState::Installed(_)
+        ) {
+            return;
+        }
+        // A check still running asks for the old channel; its answer is replaced below.
+        self.update_job = None;
+        self.check_for_update();
     }
 
     fn reload_devices(&mut self) {
@@ -1133,6 +1223,10 @@ impl eframe::App for ScanApp {
         self.poll_scan();
         self.poll_loader();
         self.poll_pdf_job();
+        self.poll_update();
+        if self.update_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if self.busy() {
             // Hintergrundarbeit läuft: regelmäßig nachsehen, sonst nur bei Eingaben neu zeichnen.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1248,6 +1342,30 @@ impl ScanApp {
                         .color(MUTED),
                 );
             });
+        }
+
+        if let UpdateState::Available(release) = &self.update {
+            ui.add_space(8.0);
+            let label = tf!(
+                "Update {} available",
+                "Update {} verfügbar",
+                release.version
+            );
+            let card = theme::soft_card().show(ui, |ui| {
+                ui.set_width(190.0);
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Refresh, 16.0, MINT);
+                    wrapped_label(ui, RichText::new(label).size(11.0).color(MINT));
+                });
+                ui.label(
+                    RichText::new(t("Details in Settings", "Details in den Einstellungen"))
+                        .size(10.0)
+                        .color(MUTED),
+                );
+            });
+            if card.response.interact(Sense::click()).clicked() {
+                self.view = View::Settings;
+            }
         }
 
         ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 146.0).max(12.0)));
@@ -2051,7 +2169,8 @@ impl ScanApp {
                     }));
                     ui.add_space(14.0);
                     let right_width = (ui.available_width() - 2.0).max(280.0);
-                    ui.allocate_ui_with_layout(Vec2::new(right_width, 0.0), Layout::top_down(Align::Min), |ui| theme::card().show(ui, |ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(right_width, 0.0), Layout::top_down(Align::Min), |ui| {
+                    theme::card().show(ui, |ui| {
                         ui.set_width((right_width - 32.0).max(0.0));
                         theme::section_title(ui, "System", Some(t("External tools for scanning and PDF.", "Externe Werkzeuge für Scan und PDF.")));
                         ui.add_space(12.0);
@@ -2081,7 +2200,13 @@ impl ScanApp {
                                 .size(10.5)
                                 .color(MUTED),
                         );
-                    }));
+                    });
+                    ui.add_space(14.0);
+                    theme::card().show(ui, |ui| {
+                        ui.set_width((right_width - 32.0).max(0.0));
+                        self.updates_ui(ui);
+                    });
+                    });
                 });
                 ui.add_space(14.0);
                 theme::card().show(ui, |ui| {
@@ -2095,6 +2220,156 @@ impl ScanApp {
                     self.advanced_options_ui(ui);
                 });
             });
+    }
+
+    fn updates_ui(&mut self, ui: &mut egui::Ui) {
+        theme::section_title(
+            ui,
+            t("Updates", "Updates"),
+            Some(&tf!("Version {}", "Version {}", update::current_version())),
+        );
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            for (channel, label) in [
+                (Channel::Stable, t("Stable", "Stabil")),
+                (Channel::Nightly, "Nightly"),
+            ] {
+                if choice_button(ui, label, self.config.update_channel == channel, true) {
+                    self.set_update_channel(channel);
+                }
+            }
+        });
+        wrapped_label(
+            ui,
+            RichText::new(match self.config.update_channel {
+                Channel::Stable => t("Tested releases.", "Getestete Versionen."),
+                Channel::Nightly => t(
+                    "A build of the newest changes, every night there are some. Can have bugs.",
+                    "Ein Build der neuesten Änderungen, jede Nacht, in der es welche gibt. Kann Fehler haben.",
+                ),
+            })
+            .size(10.5)
+            .color(MUTED),
+        );
+        ui.add_space(8.0);
+        if ui
+            .checkbox(
+                &mut self.config.check_updates,
+                t(
+                    "Check for updates at start",
+                    "Beim Start nach Updates suchen",
+                ),
+            )
+            .changed()
+        {
+            if let Err(error) = self.config.save() {
+                self.error = Some(error.to_string());
+            }
+        }
+        ui.add_space(10.0);
+
+        match self.update.clone() {
+            UpdateState::Idle => {}
+            UpdateState::Checking => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t("Looking for updates…", "Suche nach Updates…"));
+                });
+            }
+            UpdateState::UpToDate => {
+                ui.label(
+                    RichText::new(t("Papercrab is up to date.", "Papercrab ist aktuell."))
+                        .color(MINT),
+                );
+            }
+            UpdateState::Available(release) => {
+                ui.label(
+                    RichText::new(tf!(
+                        "Version {} is available.",
+                        "Version {} ist verfügbar.",
+                        release.version
+                    ))
+                    .strong()
+                    .color(MINT),
+                );
+                ui.add_space(6.0);
+                if self.install_dir.is_some() {
+                    if ui
+                        .add(theme::primary(&tf!(
+                            "Update to {}",
+                            "Auf {} aktualisieren",
+                            release.version
+                        )))
+                        .clicked()
+                    {
+                        self.install_update(release);
+                    }
+                } else {
+                    wrapped_label(
+                        ui,
+                        RichText::new(t(
+                            "This copy wasn't installed with install.sh, so it can't update itself. Get the new version here:",
+                            "Diese Kopie wurde nicht mit install.sh installiert und kann sich nicht selbst aktualisieren. Die neue Version gibt es hier:",
+                        ))
+                        .size(10.5)
+                        .color(MUTED),
+                    );
+                    ui.hyperlink(update::RELEASES_PAGE);
+                }
+            }
+            UpdateState::Installing(version) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tf!("Installing {}…", "{} wird installiert…", version));
+                });
+            }
+            UpdateState::Installed(version) => {
+                ui.label(
+                    RichText::new(tf!(
+                        "Version {} is installed.",
+                        "Version {} ist installiert.",
+                        version
+                    ))
+                    .strong()
+                    .color(MINT),
+                );
+                ui.add_space(6.0);
+                if let Some(dir) = self.install_dir.clone() {
+                    let restart = ui.add_enabled(
+                        !self.scanning && self.pdf_job.is_none(),
+                        theme::primary(t("Restart now", "Jetzt neu starten")),
+                    );
+                    if restart.clicked() {
+                        match update::restart(&dir) {
+                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(error) => self.error = Some(error),
+                        }
+                    }
+                    if !self.pages.is_empty() {
+                        wrapped_label(
+                            ui,
+                            RichText::new(t(
+                                "Scanned pages not saved as PDF are lost on restart.",
+                                "Nicht als PDF gespeicherte Seiten gehen beim Neustart verloren.",
+                            ))
+                            .size(10.5)
+                            .color(YELLOW),
+                        );
+                    }
+                }
+            }
+            UpdateState::Failed(error) => {
+                wrapped_label(ui, RichText::new(error).size(10.5).color(CORAL));
+            }
+        }
+        let idle = self.update_job.is_none() && !matches!(self.update, UpdateState::Installed(_));
+        ui.add_space(8.0);
+        if ui
+            .add_enabled(idle, theme::secondary(t("Check now", "Jetzt prüfen")))
+            .clicked()
+        {
+            self.check_for_update();
+        }
     }
 
     fn advanced_options_ui(&mut self, ui: &mut egui::Ui) {

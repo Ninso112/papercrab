@@ -46,6 +46,10 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # How the release workflow names a nightly, against a throwaway repo's tags.
+      - name: Test the nightly version
+        run: bash .github/scripts/version.test.sh
+
       # Also when a test failed, so one run shows both.
       - name: Clippy
         if: ${{ !cancelled() }}
@@ -90,6 +94,7 @@ jobs:
           "$RUNNER_TEMP"/out/papercrab-test-linux-*/install.sh
           test -f ~/.local/share/applications/papercrab.desktop
           test -f ~/.local/share/icons/hicolor/256x256/apps/papercrab.png
+          ~/.local/bin/papercrab --version
           xvfb-run -a -s "-screen 0 1280x800x24" ~/.local/bin/papercrab --screenshot screenshot.png
           test -s screenshot.png
           ~/.local/lib/papercrab/install.sh --uninstall

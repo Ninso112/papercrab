@@ -7,6 +7,7 @@ mod error;
 mod pdf;
 mod scanner;
 mod ui;
+mod update;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -20,6 +21,10 @@ use eframe::egui;
 fn main() -> eframe::Result {
     // `--screenshot <file.png>`
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("papercrab {}", update::current_version());
+        return Ok(());
+    }
     let screenshot_path = parse_screenshot_arg(&args);
 
     let app_name = config::APP_NAME;

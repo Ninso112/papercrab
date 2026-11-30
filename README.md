@@ -71,6 +71,7 @@
 **Everyday**
 - **Device profiles** and a **default profile**: your scanner, source, mode and resolution in one click.
 - **English and German**, switchable in *Settings*.
+- **Updates itself:** on the **stable** channel (tested releases) or **nightly** (a build of the newest changes), chosen in *Settings → Updates*.
 - **Self-check:** on startup Papercrab looks for `scanimage`, `img2pdf` and `ocrmypdf` and tells you which package to install for anything missing (*Settings → System*).
 
 ## Installation
@@ -79,7 +80,11 @@
 curl -fsSL https://raw.githubusercontent.com/Ninso112/papercrab/main/linux/install.sh | sh
 ```
 
-This installs Papercrab for your user (no root) in `~/.local/lib/papercrab`, with a `papercrab` command and an app menu entry. If SANE, `img2pdf`, OCRmyPDF, the English and German text recognition data or libraries the app needs are missing, it installs them too with `pacman` or `apt` (that step asks for your password). Run it again to update. To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
+This installs Papercrab for your user (no root) in `~/.local/lib/papercrab`, with a `papercrab` command and an app menu entry. If SANE, `img2pdf`, OCRmyPDF, the English and German text recognition data or libraries the app needs are missing, it installs them too with `pacman` or `apt` (that step asks for your password). Installed this way, Papercrab updates itself (*Settings → Updates*). To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
+
+### Stable and nightly
+
+The **stable** channel gets tested releases. The **nightly** channel gets a new build every night something in the app changed, so you get fixes and features days or weeks earlier, and sometimes a bug with them. Switch in *Settings → Updates*; going back to stable installs the newest release. Nightlies are on the [releases page](https://github.com/Ninso112/papercrab/releases) as prereleases.
 
 You can also download `papercrab-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/Ninso112/papercrab/releases/latest), extract it and run `./install.sh`. The download runs on x86-64 distributions with glibc 2.35 (Ubuntu 22.04) or newer.
 
@@ -206,11 +211,12 @@ SANE_CONFIG_DIR=$d cargo test -- --ignored
 
 ```
 src/
-  main.rs          # startup, --screenshot
+  main.rs          # startup, --screenshot, --version
   i18n.rs          # English/German texts: t("English", "Deutsch")
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
   pdf.rs           # img2pdf + ocrmypdf, Paperless, tool check
+  update.rs        # stable/nightly updates from GitHub releases
   e2e_tests.rs     # end-to-end tests against the SANE test device
   scanner/
     backend.rs     # ScannerBackend trait, Device, ScanRequest, CancelToken
@@ -223,6 +229,7 @@ src/
   ui/              # egui/eframe GUI, theme, drawn icons
 tests/fixtures/    # real scanimage -A outputs from several backends
 linux/             # install.sh, the menu entry, package.sh (packs the release download)
+.github/           # tests and release workflows, nightly version script, issue/PR templates
 ```
 
 Scanner access sits behind the `scanner::backend::ScannerBackend` trait, so the `scanimage` subprocess backend can later be replaced by libsane over FFI without touching the GUI.
@@ -236,7 +243,7 @@ Scanner access sits behind the `scanner::backend::ScannerBackend` trait, so the 
 
 ## Contributing
 
-Found a bug, or does your scanner misbehave? [Open an issue](https://github.com/Ninso112/papercrab/issues) and include the output of `scanimage -L` and `scanimage -d <device> -A`. That output is exactly what Papercrab reads, and it can become a test fixture. Pull requests are welcome; please run the checks under [Tests](#tests) first.
+Found a bug, or does your scanner misbehave? [Open an issue](https://github.com/Ninso112/papercrab/issues) and include the output of `scanimage -L` and `scanimage -d <device> -A`. That output is exactly what Papercrab reads, and it can become a test fixture. Pull requests are welcome: see [Contributing to Papercrab](CONTRIBUTING.md) for how.
 
 ## License
 
