@@ -190,6 +190,22 @@ pub fn trim_dark_borders(image: DynamicImage) -> DynamicImage {
     image.crop_imm(left, top, w - left - right, h - top - bottom)
 }
 
+/// Cuts the page down to a frame given as fractions of its width and height
+/// (`[left, top, right, bottom]`, each 0.0 to 1.0, in any order). `None` for a frame too
+/// small to be meant.
+pub fn crop_to(image: &DynamicImage, frame: [f32; 4]) -> Option<DynamicImage> {
+    let (w, h) = image.dimensions();
+    let along = |a: f32, b: f32, size: u32| {
+        let (from, to) = (a.min(b).clamp(0.0, 1.0), a.max(b).clamp(0.0, 1.0));
+        let start = (from * size as f32).round() as u32;
+        let end = (to * size as f32).round() as u32;
+        (start, end.saturating_sub(start))
+    };
+    let (x, width) = along(frame[0], frame[2], w);
+    let (y, height) = along(frame[1], frame[3], h);
+    (width >= 16 && height >= 16).then(|| image.crop_imm(x, y, width, height))
+}
+
 /// Brightness and contrast, each from -100 to 100; 0 leaves the page as scanned.
 pub fn adjust(image: &DynamicImage, brightness: i32, contrast: i32) -> DynamicImage {
     let mut out = image.clone();
@@ -285,6 +301,25 @@ mod tests {
         // An all-dark page is not trimmed away: at most a quarter from each side.
         let dark = DynamicImage::ImageLuma8(GrayImage::from_pixel(100, 100, Luma([0])));
         assert_eq!(trim_dark_borders(dark).dimensions(), (50, 50));
+    }
+
+    #[test]
+    fn a_page_is_cut_down_to_a_frame() {
+        let mut img = GrayImage::from_pixel(200, 400, Luma([255]));
+        img.put_pixel(50, 100, Luma([0]));
+        let page = DynamicImage::ImageLuma8(img);
+        let cut = crop_to(&page, [0.25, 0.25, 0.75, 0.5]).unwrap();
+        assert_eq!(cut.dimensions(), (100, 100));
+        assert_eq!(cut.to_luma8().get_pixel(0, 0).0[0], 0);
+        // Dragged from the bottom right, or past the edge: the same frame, kept on the page.
+        let reversed = crop_to(&page, [0.75, 0.5, 0.25, 0.25]).unwrap();
+        assert_eq!(reversed.dimensions(), (100, 100));
+        assert_eq!(
+            crop_to(&page, [-0.5, 0.0, 0.5, 2.0]).unwrap().dimensions(),
+            (100, 400)
+        );
+        // A click without a drag is no frame.
+        assert!(crop_to(&page, [0.5, 0.5, 0.51, 0.51]).is_none());
     }
 
     #[test]

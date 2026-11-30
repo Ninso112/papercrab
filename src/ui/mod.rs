@@ -188,6 +188,9 @@ pub struct ScanApp {
     adjusting: bool,
     /// One-click scan: when the scan is done, the PDF is made and delivered right away.
     quick: bool,
+    /// Cropping in the preview: the page it is for (its id) and the frame drawn so far, as
+    /// fractions of the page (`image_ops::crop_to`).
+    crop: Option<(u64, Option<[f32; 4]>)>,
     /// The address being typed in Settings to add a network scanner.
     new_address: String,
     /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
@@ -267,6 +270,7 @@ impl ScanApp {
             redo: Vec::new(),
             adjusting: false,
             quick: false,
+            crop: None,
             new_address: String::new(),
             clear_after_pdf: false,
             scan: None,
@@ -1504,7 +1508,11 @@ impl ScanApp {
         } else if pressed(Modifiers::NONE, Key::Escape) {
             if self.scanning {
                 self.cancel_scan();
+            } else if self.crop.take().is_none() {
+                self.marked.clear();
             }
+        } else if self.crop.is_some() && pressed(Modifiers::NONE, Key::Enter) {
+            self.apply_crop();
         } else if pressed(cmd, Key::A) {
             self.select_all();
         } else if pressed(Modifiers::NONE, Key::F5) {
@@ -2173,13 +2181,17 @@ impl ScanApp {
                             } else {
                                 size.y = size.x / aspect;
                             }
-                            ui.vertical_centered(|ui| {
-                                ui.add(
-                                    egui::Image::new(&texture)
-                                        .fit_to_exact_size(size)
-                                        .corner_radius(CornerRadius::same(4)),
-                                );
-                            });
+                            let shown = ui
+                                .vertical_centered(|ui| {
+                                    ui.add(
+                                        egui::Image::new(&texture)
+                                            .fit_to_exact_size(size)
+                                            .corner_radius(CornerRadius::same(4)),
+                                    )
+                                })
+                                .inner
+                                .rect;
+                            self.crop_frame_ui(ui, index, shown);
                             ui.label(
                                 RichText::new(tf!("Page {} of {}", index + 1, self.pages.len()))
                                     .size(10.5)
@@ -2203,6 +2215,80 @@ impl ScanApp {
             ui.add_space(10.0);
             self.filmstrip_ui(ui, filmstrip_height);
         });
+    }
+
+    /// While cropping: lets a frame be dragged over the page shown at `shown` and draws it.
+    fn crop_frame_ui(&mut self, ui: &mut egui::Ui, index: usize, shown: egui::Rect) {
+        let id = self.pages[index].id;
+        let Some((page, frame)) = &mut self.crop else {
+            return;
+        };
+        // Another page was selected: the frame was for the old one.
+        if *page != id {
+            self.crop = None;
+            return;
+        }
+        let drag = ui
+            .interact(shown, Id::unique("crop-frame"), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Crosshair);
+        let fraction = |pos: egui::Pos2| {
+            [
+                ((pos.x - shown.left()) / shown.width()).clamp(0.0, 1.0),
+                ((pos.y - shown.top()) / shown.height()).clamp(0.0, 1.0),
+            ]
+        };
+        if let Some(pos) = drag.interact_pointer_pos() {
+            let [x, y] = fraction(pos);
+            if drag.drag_started() {
+                *frame = Some([x, y, x, y]);
+            } else if let Some(frame) = frame {
+                (frame[2], frame[3]) = (x, y);
+            }
+        }
+        let painter = ui.painter_at(shown);
+        let Some(f) = *frame else {
+            // Nothing drawn yet: the whole page is dimmed a little, as a hint.
+            painter.rect_filled(shown, 0, Color32::from_black_alpha(60));
+            return;
+        };
+        let at = |x: f32, y: f32| {
+            egui::pos2(
+                shown.left() + x * shown.width(),
+                shown.top() + y * shown.height(),
+            )
+        };
+        let kept = egui::Rect::from_two_pos(at(f[0], f[1]), at(f[2], f[3]));
+        // What will be cut off is dimmed: four bands around the frame.
+        let dim = Color32::from_black_alpha(150);
+        for band in [
+            egui::Rect::from_min_max(shown.min, egui::pos2(shown.right(), kept.top())),
+            egui::Rect::from_min_max(egui::pos2(shown.left(), kept.bottom()), shown.max),
+            egui::Rect::from_min_max(egui::pos2(shown.left(), kept.top()), kept.left_bottom()),
+            egui::Rect::from_min_max(kept.right_top(), egui::pos2(shown.right(), kept.bottom())),
+        ] {
+            painter.rect_filled(band, 0, dim);
+        }
+        painter.rect_stroke(kept, 0, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+    }
+
+    /// Cuts the selected page down to the frame drawn in the preview.
+    fn apply_crop(&mut self) {
+        let Some((id, Some(frame))) = self.crop.take() else {
+            return;
+        };
+        let Some(index) = self.pages.iter().position(|page| page.id == id) else {
+            return;
+        };
+        let Some(cut) = crate::image_ops::crop_to(&self.pages[index].image, frame) else {
+            self.status = t("The frame is too small.").into();
+            return;
+        };
+        self.checkpoint();
+        let page = &mut self.pages[index];
+        page.image = Arc::new(cut);
+        page.ink = crate::scanner::blank::ink_fraction(&page.image);
+        page.texture = None;
+        self.status = t("Page cropped.").into();
     }
 
     /// Brightness and contrast of the selected page.
@@ -2269,6 +2355,32 @@ impl ScanApp {
             .clicked()
         {
             self.straighten_selected();
+        }
+        match self.crop {
+            None => {
+                if ui
+                    .add(egui::Button::new(small(t("Crop"))))
+                    .on_hover_text(t("Draw a frame on the page in the preview, then apply it"))
+                    .clicked()
+                {
+                    self.crop = Some((self.pages[index].id, None));
+                }
+            }
+            Some((_, frame)) => {
+                if ui
+                    .add_enabled(
+                        frame.is_some(),
+                        egui::Button::new(RichText::new(t("Apply crop")).size(10.5).color(ACCENT)),
+                    )
+                    .on_disabled_hover_text(t("Draw a frame on the page in the preview first"))
+                    .clicked()
+                {
+                    self.apply_crop();
+                }
+                if ui.add(egui::Button::new(small(t("Cancel")))).clicked() {
+                    self.crop = None;
+                }
+            }
         }
     }
 
