@@ -71,7 +71,10 @@ And for every day:
 - **Several receipts at once:** lay them on the glass apart from each other, scan once, and **Split** makes one page of each.
 - **Save as images** (PNG, JPEG, TIFF) instead of a PDF, and give a PDF a **title, keywords, an author and a password**.
 - **Copy, print and email:** **Copy** scans and prints in one go, like a copier; a stack can be printed or handed to your mail program as an attachment.
-- **An archive** of every PDF you saved, searchable by its text, plus the PDFs you already have.
+- **An archive** of every PDF you saved, searchable by its text, plus the PDFs you already have; old PDFs without text can be made searchable, and documents saved twice are marked.
+- **Payment details** from an invoice: IBAN, amount, reference and due date to copy, and a **GiroCode** for your banking app.
+- **Pages that need a look** are marked right after the scan: blurred, too dark, cut off at the edge, or another length than the rest of the stack (two sheets at once?).
+- **A notification** when a long scan or PDF is done while you work in another window.
 - **Nothing gets lost:** the pages are kept on disk while you work and offered again after a crash, and closing with unsaved pages asks first.
 - **Screen readers** (Orca, NVDA, Narrator, VoiceOver) can name every button, field and page.
 - **Keyboard shortcuts** for scanning, saving, rotating, deleting and undo (listed in *Settings*).
@@ -267,6 +270,8 @@ Tests, the project's layout and how to send a change are in [Contributing to Pap
 - **Straightening** corrects tilts of up to 6°. It looks for the angle at which the text lines run level, so it needs lines of text on the page; photos and nearly empty pages are left alone.
 - **Split** finds items by the empty space between them, so they have to lie at least a centimetre apart, and a page with large gaps in it can come apart too. Undo puts it back.
 - **A password** protects a PDF with AES-256 through `qpdf`. It is kept only while the app runs, and PDFs that go to Paperless are never protected, because Paperless couldn't read them. PDF/A and a password exclude each other: a protected PDF is no longer PDF/A.
+- **Payment details** come from what OCR reads, so they can be wrong: an IBAN is only shown when its check digits add up, but the amount and the rest have to be checked against the paper.
+- **Duplicates** are documents with nearly the same text and the same numbers; next month's invoice from the same sender has other numbers and isn't one.
 - **The archive** holds the PDFs you save to a file or the target folder. Their text is there when OCR was on, or when it was read from a PDF added with *Add a folder…* (needs `pdftotext`). PDFs sent to Paperless aren't in it: Paperless archives them itself.
 - **Printing and Copy** go through CUPS, on Linux and macOS. **Email** opens a new message with the PDF attached in your mail program (through `xdg-email` on Linux, Mail on macOS); on Windows the PDF's folder opens, to drag the file into a message.
 - **Names from the content** take the first date and the first line of text that OCR reads. That is right for most letters and wrong for some; the name from the file name pattern is used when nothing is found.

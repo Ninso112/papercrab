@@ -46,12 +46,15 @@ src/
   i18n.rs          # texts: t("English") looked up in locales/<code>.toml
   image_ops.rs     # straighten, trim dark borders, brightness and contrast
   import.rs        # pages from image files and PDFs
+  quality.rs       # blurred, dark, cut-off pages and pages of another length
   selection.rs     # picking several pages (Ctrl+click, Shift+click)
   session.rs       # the stack kept on disk, offered again after a crash
   zoom.rs          # the zoomed view on a page in the preview
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
+  notify.rs        # desktop notifications
   outbox.rs        # printing (CUPS) and handing PDFs to the mail program
+  payment.rs       # payment details and GiroCode from an invoice's text
   pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
   update.rs        # stable/nightly updates from GitHub releases
   e2e_tests.rs     # end-to-end tests against SANE's virtual scanner

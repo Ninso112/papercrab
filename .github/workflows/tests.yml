@@ -94,7 +94,7 @@ jobs:
       - name: Install libraries and scanning tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y $GUI_LIBS sane-utils ocrmypdf tesseract-ocr-deu qpdf poppler-utils xvfb libgl1-mesa-dri libxkbcommon-x11-0
+          sudo apt-get install -y $GUI_LIBS sane-utils ocrmypdf tesseract-ocr-deu qpdf poppler-utils zbar-tools xvfb libgl1-mesa-dri libxkbcommon-x11-0
 
       # SANE's test backend is off by default; a config dir of our own turns on only it.
       - name: Enable the SANE test device
