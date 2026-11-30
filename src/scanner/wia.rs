@@ -14,6 +14,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 
 use crate::error::ScanError;
+use crate::scanner::backend::names::*;
 use crate::scanner::backend::{CancelToken, Device, ScanEvent, ScanRequest, ScannerBackend};
 use crate::scanner::options::{
     classify_color_mode, classify_source_value, ColorMode, DeviceOptions, OptionValue, ScanOption,
@@ -31,18 +32,6 @@ const DUPLEX: u32 = 0x4;
 const INTENT_COLOR: u32 = 0x1;
 const INTENT_GRAY: u32 = 0x2;
 const INTENT_TEXT: u32 = 0x4;
-
-/// Option names as the rest of the app sees them, like scanimage's.
-const SOURCE: &str = "source";
-const MODE: &str = "mode";
-const RESOLUTION: &str = "resolution";
-
-const SOURCE_FLATBED: &str = "Flatbed";
-const SOURCE_FEEDER: &str = "Feeder";
-const SOURCE_DUPLEX: &str = "Feeder Duplex";
-const MODE_COLOR: &str = "Color";
-const MODE_GRAY: &str = "Gray";
-const MODE_BW: &str = "Black & White";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WiaBackend;

@@ -220,11 +220,11 @@ const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo/hicolor/128x128/apps/p
 impl ScanApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
-        let backend = crate::scanner::platform_backend();
         let (config, config_error) = match Config::load() {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(e.to_string())),
         };
+        let backend = crate::scanner::platform_backend(config.network_scanners);
         crate::i18n::set_language(&config.language);
         let tool_status = pdf::check_tools();
         let temp_root = make_temp_dir().unwrap_or_else(|_| std::env::temp_dir().join("papercrab"));
@@ -2552,11 +2552,34 @@ impl ScanApp {
                             }
                             ui.add_space(8.0);
                         }
+                        if cfg!(target_os = "linux") {
+                            wrapped_label(
+                                ui,
+                                RichText::new(t("Wayland file dialogs need xdg-desktop-portal and a matching portal backend."))
+                                    .size(10.5)
+                                    .color(MUTED),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut self.config.network_scanners, t("Find network scanners without a driver"))
+                            .changed()
+                        {
+                            self.backend = crate::scanner::platform_backend(self.config.network_scanners);
+                            if let Err(error) = self.config.save() {
+                                self.error = Some(error.to_string());
+                            }
+                            self.reload_devices();
+                        }
                         wrapped_label(
                             ui,
-                            RichText::new(t("Wayland file dialogs need xdg-desktop-portal and a matching portal backend."))
-                                .size(10.5)
-                                .color(MUTED),
+                            RichText::new(if cfg!(target_os = "linux") {
+                                t("AirScan/eSCL scanners, found on the network directly. Usually not needed here: SANE's airscan backend finds the same scanners.")
+                            } else {
+                                t("AirScan/eSCL scanners, found on the network directly. Most network scanners and multifunction printers speak it.")
+                            })
+                            .size(10.5)
+                            .color(MUTED),
                         );
                     });
                     ui.add_space(14.0);

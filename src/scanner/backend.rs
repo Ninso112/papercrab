@@ -157,3 +157,18 @@ pub trait ScannerBackend: Send + Sync {
         events: std::sync::mpsc::Sender<ScanEvent>,
     ) -> Result<Vec<PathBuf>, ScanError>;
 }
+
+/// Option names and values the built-in backends (WIA, eSCL) report, worded like
+/// scanimage's so the same heuristics classify them.
+pub mod names {
+    pub const SOURCE: &str = "source";
+    pub const MODE: &str = "mode";
+    pub const RESOLUTION: &str = "resolution";
+
+    pub const SOURCE_FLATBED: &str = "Flatbed";
+    pub const SOURCE_FEEDER: &str = "Feeder";
+    pub const SOURCE_DUPLEX: &str = "Feeder Duplex";
+    pub const MODE_COLOR: &str = "Color";
+    pub const MODE_GRAY: &str = "Gray";
+    pub const MODE_BW: &str = "Black & White";
+}

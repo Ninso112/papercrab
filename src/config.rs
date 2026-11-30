@@ -72,6 +72,10 @@ pub struct Config {
     /// Leerseiten automatisch entfernen.
     #[serde(default)]
     pub remove_blank_pages: bool,
+    /// Look for network scanners directly (eSCL/AirScan), without a driver. Off by default on
+    /// Linux, where SANE's airscan backend finds the same scanners.
+    #[serde(default = "default_network_scanners")]
+    pub network_scanners: bool,
     /// Start a new PDF at each blank separator sheet.
     #[serde(default)]
     pub split_at_blank: bool,
@@ -105,6 +109,10 @@ fn default_blank_threshold() -> f32 {
     crate::scanner::blank::DEFAULT_THRESHOLD_PERCENT
 }
 
+fn default_network_scanners() -> bool {
+    !cfg!(target_os = "linux")
+}
+
 fn default_true() -> bool {
     true
 }
@@ -130,6 +138,7 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
+            network_scanners: default_network_scanners(),
             split_at_blank: false,
             straighten: false,
             trim_borders: false,
