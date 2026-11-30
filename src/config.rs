@@ -70,6 +70,9 @@ pub struct Config {
     /// Leerseiten automatisch entfernen.
     #[serde(default)]
     pub remove_blank_pages: bool,
+    /// A page with less ink than this, in percent of its area, counts as blank.
+    #[serde(default = "default_blank_threshold")]
+    pub blank_threshold_percent: f32,
     /// UI language: "en" (default) or "de".
     #[serde(default = "default_language")]
     pub language: String,
@@ -82,6 +85,10 @@ pub struct Config {
     /// Gespeicherte Geräteprofile.
     #[serde(default)]
     pub profiles: Vec<DeviceProfile>,
+}
+
+fn default_blank_threshold() -> f32 {
+    crate::scanner::blank::DEFAULT_THRESHOLD_PERCENT
 }
 
 fn default_true() -> bool {
@@ -109,6 +116,7 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
+            blank_threshold_percent: default_blank_threshold(),
             language: default_language(),
             update_channel: Default::default(),
             check_updates: true,

@@ -5,16 +5,21 @@
 
 use image::DynamicImage;
 
-/// ponytail: feste Schwellen; bei Fehlerkennung hier nachjustieren (ggf. später in die Config).
 /// Pixel mit Helligkeit darunter gelten als Tinte (Durchscheinen liegt meist bei 180–220).
 const INK_BELOW: u8 = 128;
 /// Rand je Seite, der ignoriert wird (Schatten/Kanten vom Einzug).
 const MARGIN_FRACTION: f64 = 0.05;
-/// Weniger Tinte als dieser Anteil = leer (eine Textzeile bei 300 dpi ≈ 0,14 %).
-const MAX_INK_FRACTION: f64 = 0.0003;
+/// Weniger Tinte als dieser Anteil in Prozent = leer (eine Textzeile bei 300 dpi ≈ 0,14 %).
+/// Einstellbar in den Einstellungen (`Config::blank_threshold_percent`).
+pub const DEFAULT_THRESHOLD_PERCENT: f32 = 0.03;
 
-/// Prüft, ob ein Bild eine Leerseite ist.
-pub fn is_blank(img: &DynamicImage) -> bool {
+/// Ob eine Seite mit diesem Tintenanteil (`ink_fraction`) bei dieser Schwelle als leer gilt.
+pub fn is_blank(ink_fraction: f64, threshold_percent: f32) -> bool {
+    ink_fraction * 100.0 < threshold_percent as f64
+}
+
+/// Anteil dunkler Pixel innerhalb des Rands, 0.0 bis 1.0.
+pub fn ink_fraction(img: &DynamicImage) -> f64 {
     let luma = img.to_luma8();
     let (w, h) = luma.dimensions();
     let mx = (w as f64 * MARGIN_FRACTION) as u32;
@@ -29,13 +34,21 @@ pub fn is_blank(img: &DynamicImage) -> bool {
             }
         }
     }
-    total == 0 || (ink as f64 / total as f64) < MAX_INK_FRACTION
+    if total == 0 {
+        0.0
+    } else {
+        ink as f64 / total as f64
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Luma, Rgba, RgbaImage};
+
+    fn is_blank(img: &DynamicImage) -> bool {
+        super::is_blank(ink_fraction(img), DEFAULT_THRESHOLD_PERCENT)
+    }
 
     fn page(fill: u8) -> image::GrayImage {
         image::GrayImage::from_pixel(400, 560, Luma([fill]))
@@ -70,6 +83,9 @@ mod tests {
                 img.put_pixel(x, y, Luma([30]));
             }
         }
-        assert!(!is_blank(&DynamicImage::ImageLuma8(img)));
+        let img = DynamicImage::ImageLuma8(img);
+        assert!(!is_blank(&img));
+        // A less sensitive setting lets it pass as blank.
+        assert!(super::is_blank(ink_fraction(&img), 1.0));
     }
 }

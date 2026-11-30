@@ -127,7 +127,8 @@ enum UpdateState {
 struct Page {
     id: u64,
     image: image::DynamicImage,
-    blank: bool,
+    /// Share of dark pixels, for the blank page check (`blank::is_blank`).
+    ink: f64,
     dpi: u32,
     texture: Option<egui::TextureHandle>,
 }
@@ -770,7 +771,7 @@ impl ScanApp {
                 Page {
                     id,
                     image: page.image,
-                    blank: page.blank,
+                    ink: page.ink,
                     dpi: page.dpi,
                     texture: None,
                 }
@@ -849,6 +850,10 @@ impl ScanApp {
         }
     }
 
+    fn is_blank(&self, page: &Page) -> bool {
+        crate::scanner::blank::is_blank(page.ink, self.config.blank_threshold_percent)
+    }
+
     fn rotate_selected(&mut self, clockwise: bool) {
         if let Some(index) = self.selected_page {
             if let Some(page) = self.pages.get_mut(index) {
@@ -910,7 +915,7 @@ impl ScanApp {
         let pages: Vec<_> = self
             .pages
             .iter()
-            .filter(|page| !(self.remove_blank_pages && page.blank))
+            .filter(|page| !(self.remove_blank_pages && self.is_blank(page)))
             .map(|page| (page.image.clone(), page.dpi))
             .collect();
         if pages.is_empty() {
@@ -1851,7 +1856,7 @@ impl ScanApp {
                                             .corner_radius(CornerRadius::same(3)),
                                     );
                                     ui.label(
-                                        RichText::new(if self.pages[index].blank {
+                                        RichText::new(if self.is_blank(&self.pages[index]) {
                                             tf!("{} · blank", "{} · leer", index + 1)
                                         } else {
                                             (index + 1).to_string()
@@ -1968,7 +1973,7 @@ impl ScanApp {
                                                     .size(11.0)
                                                     .color(if selected { ACCENT } else { MUTED }),
                                                 );
-                                                if self.pages[index].blank {
+                                                if self.is_blank(&self.pages[index]) {
                                                     ui.label(
                                                         RichText::new(t(
                                                             "detected as blank",
@@ -2159,6 +2164,16 @@ impl ScanApp {
                         folder_row(ui, t("Paperless consume", "Paperless-Consume"), &mut self.paperless_dir, t("Choose consume folder", "Consume-Ordner auswählen"));
                         ui.add_space(12.0);
                         ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically", "Leerseiten automatisch entfernen"));
+                        ui.horizontal(|ui| {
+                            ui.label(t("Blank up to", "Leer bis"));
+                            ui.add(
+                                egui::Slider::new(&mut self.config.blank_threshold_percent, 0.005..=1.0)
+                                    .logarithmic(true)
+                                    .fixed_decimals(3)
+                                    .suffix(" %"),
+                            );
+                        });
+                        ui.label(RichText::new(t("Share of a page that may be dark and still count as blank. Raise it if blank pages with shadows or show-through are kept, lower it if pages with little text are dropped.", "Anteil einer Seite, der dunkel sein darf, damit sie noch als leer gilt. Erhöhen, wenn Leerseiten mit Schatten oder Durchscheinen bleiben; senken, wenn Seiten mit wenig Text verschwinden.")).size(10.5).color(MUTED));
                         ui.add_space(14.0);
                         if ui.add(theme::primary(t("Save settings", "Einstellungen speichern"))).clicked() {
                             self.save_settings();
@@ -2540,7 +2555,7 @@ impl ScanApp {
                             .size(13.0)
                             .strong(),
                     );
-                    let blanks = self.pages.iter().filter(|page| page.blank).count();
+                    let blanks = self.pages.iter().filter(|page| self.is_blank(page)).count();
                     if blanks > 0 {
                         ui.label(
                             RichText::new(tf!("{} detected as blank", "{} leer erkannt", blanks))

@@ -9,12 +9,13 @@ use image::DynamicImage;
 
 use crate::error::ScanError;
 use crate::scanner::backend::{CancelToken, ScanEvent, ScanRequest, ScannerBackend};
-use crate::scanner::blank::is_blank;
+use crate::scanner::blank::ink_fraction;
 
 /// Eine gescannte, bereits geladene Seite.
 pub struct ScannedPage {
     pub image: DynamicImage,
-    pub blank: bool,
+    /// Share of dark pixels (`blank::ink_fraction`), for the blank page check.
+    pub ink: f64,
     /// Scanauflösung (für die richtige Seitengröße im PDF).
     pub dpi: u32,
 }
@@ -64,9 +65,9 @@ pub fn spawn_scan(
                         .to_string();
                     match image::open(&path) {
                         Ok(image) => {
-                            let blank = is_blank(&image);
+                            let ink = ink_fraction(&image);
                             let dpi = request.resolution.unwrap_or(300);
-                            pages.push(ScannedPage { image, blank, dpi });
+                            pages.push(ScannedPage { image, ink, dpi });
                         }
                         Err(error) => unreadable.push(format!("{name}: {error}")),
                     }

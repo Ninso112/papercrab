@@ -64,6 +64,10 @@ fn scan(request: ScanRequest, cancel: CancelToken) -> Result<Vec<ScannedPage>, S
     }
 }
 
+fn blank(page: &ScannedPage) -> bool {
+    crate::scanner::blank::is_blank(page.ink, crate::scanner::blank::DEFAULT_THRESHOLD_PERCENT)
+}
+
 fn pdf_bytes(path: &Path) -> Vec<u8> {
     let bytes = std::fs::read(path).unwrap();
     assert!(bytes.starts_with(b"%PDF"), "not a PDF: {}", path.display());
@@ -97,7 +101,7 @@ fn flatbed_scans_exactly_one_page() {
     )
     .unwrap();
     assert_eq!(pages.len(), 1);
-    assert!(!pages[0].blank, "a black page is not blank");
+    assert!(!blank(&pages[0]), "a black page is not blank");
     assert_eq!(pages[0].dpi, DPI);
 }
 
@@ -111,7 +115,7 @@ fn feeder_stack_ends_cleanly_when_the_feeder_runs_empty() {
     )
     .unwrap();
     assert_eq!(pages.len(), 10);
-    assert!(pages.iter().all(|p| p.blank), "white pages count as blank");
+    assert!(pages.iter().all(blank), "white pages count as blank");
 }
 
 #[test]
