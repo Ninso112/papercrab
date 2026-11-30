@@ -99,7 +99,7 @@ macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 
 ## Releases
 
-Every night that the app changed, a nightly build is published as a prerelease; the app's nightly channel installs it. A stable release is a tag `v<version>` matching `Cargo.toml`. Release notes are written from the commit subjects since the release before ([`notes.sh`](.github/scripts/notes.sh)), which is one more reason to word them for someone using the app. Commits starting with `README`, `Tests`, `CI`, `Docs` or `Version` are left out. See [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Every night that the app changed, a nightly build is published as a prerelease; the app's nightly channel installs it. A stable release is a tag `v<version>` matching `Cargo.toml`. Release notes are written from the commit subjects since the release before ([`notes.sh`](.github/scripts/notes.sh)), which is one more reason to word them for someone using the app. Commits starting with `README`, `Tests`, `CI`, `Docs`, `Format` or `Version` are left out. See [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 ## Translations
 

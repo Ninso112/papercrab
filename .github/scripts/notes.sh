@@ -23,7 +23,7 @@ else
 fi
 
 changes=$(git log --no-merges --format='- %s (%h)' ${prev:+"$prev"..}"$head" |
-  grep -Ev '^- (Version [0-9]|README|Tests?|CI|Docs?)\b' || true)
+  grep -Ev '^- (Version [0-9]|README|Tests?|CI|Docs?|Format)\b' || true)
 echo "## What's new${prev:+ since ${prev#v}}"
 echo
 echo "${changes:-- Maintenance only: nothing changes in the app.}"
