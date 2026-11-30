@@ -72,6 +72,19 @@ pub struct Config {
     /// Leerseiten automatisch entfernen.
     #[serde(default)]
     pub remove_blank_pages: bool,
+    /// How strongly color and grayscale pages are compressed in the PDF.
+    #[serde(default)]
+    pub pdf_quality: crate::pdf::Quality,
+    /// Write the archival format PDF/A.
+    #[serde(default)]
+    pub pdfa: bool,
+    /// With OCR: turn pages scanned upside down the right way up.
+    #[serde(default)]
+    pub rotate_pages: bool,
+    /// With OCR: name PDFs that go to Paperless or the target folder after their date and
+    /// first line.
+    #[serde(default)]
+    pub name_from_content: bool,
     /// Look for network scanners directly (eSCL/AirScan), without a driver. Off by default on
     /// Linux, where SANE's airscan backend finds the same scanners.
     #[serde(default = "default_network_scanners")]
@@ -138,6 +151,10 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
+            pdf_quality: Default::default(),
+            pdfa: false,
+            rotate_pages: false,
+            name_from_content: false,
             network_scanners: default_network_scanners(),
             split_at_blank: false,
             straighten: false,

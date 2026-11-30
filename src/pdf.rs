@@ -65,6 +65,29 @@ pub fn check_tools() -> Vec<ToolStatus> {
     tools
 }
 
+/// How strongly color and grayscale pages are compressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    /// Small files; fine for text, visible in photos.
+    Small,
+    /// The usual archive quality for document scans.
+    #[default]
+    Normal,
+    /// Close to the scan; large files.
+    High,
+}
+
+impl Quality {
+    fn jpeg(self) -> u8 {
+        match self {
+            Quality::Small => 60,
+            Quality::Normal => 90,
+            Quality::High => 97,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PdfOptions {
     /// OCR an (ocrmypdf).
@@ -73,6 +96,13 @@ pub struct PdfOptions {
     pub ocr_language: String,
     /// Titel-Metadaten (optional).
     pub title: Option<String>,
+    pub quality: Quality,
+    /// Write the archival format PDF/A (through ocrmypdf, also without OCR).
+    pub pdfa: bool,
+    /// With OCR: turn pages that were scanned upside down or sideways the right way up.
+    pub rotate_pages: bool,
+    /// With OCR: hand back the recognized text.
+    pub want_text: bool,
 }
 
 impl Default for PdfOptions {
@@ -81,12 +111,17 @@ impl Default for PdfOptions {
             ocr_enabled: false,
             ocr_language: "deu".into(),
             title: None,
+            quality: Quality::Normal,
+            pdfa: false,
+            rotate_pages: false,
+            want_text: false,
         }
     }
 }
 
-/// JPEG-Qualität für Farb-/Graustufenseiten (übliche Archivqualität für Dokumentscans).
-const JPEG_QUALITY: u8 = 90;
+/// How sure the orientation check has to be before a page is turned (ocrmypdf's default is
+/// 14, which leaves short letters upside down).
+const ROTATE_CONFIDENCE: &str = "8";
 
 /// Eine Seite, fertig zum Einbetten.
 struct PageImage {
@@ -102,7 +137,7 @@ struct PageImage {
 
 /// Reines Schwarzweiß (nur 0 und 255) wird verlustfrei 1-Bit, alles andere JPEG: PNG o. ä.
 /// wäre pro Farbseite oft 10–25 MB groß.
-fn encode_page(image: &DynamicImage) -> Result<PageImage, PdfError> {
+fn encode_page(image: &DynamicImage, quality: Quality) -> Result<PageImage, PdfError> {
     let (width, height) = (image.width(), image.height());
     if let DynamicImage::ImageLuma8(gray) = image {
         if gray.pixels().all(|p| p.0[0] == 0 || p.0[0] == 255) {
@@ -125,7 +160,7 @@ fn encode_page(image: &DynamicImage) -> Result<PageImage, PdfError> {
         }
     }
     let mut data = Vec::new();
-    let mut enc = JpegEncoder::new_with_quality(&mut data, JPEG_QUALITY);
+    let mut enc = JpegEncoder::new_with_quality(&mut data, quality.jpeg());
     let color = image.color().has_color();
     let result = match image {
         DynamicImage::ImageLuma8(gray) => enc.encode_image(gray),
@@ -156,7 +191,11 @@ fn pdf_text(s: &str) -> String {
 }
 
 /// Schreibt die Seiten (Bild + Scanauflösung in dpi) als PDF.
-fn write_pdf(pages: &[(DynamicImage, u32)], title: Option<&str>) -> Result<Vec<u8>, PdfError> {
+fn write_pdf(
+    pages: &[(DynamicImage, u32)],
+    title: Option<&str>,
+    quality: Quality,
+) -> Result<Vec<u8>, PdfError> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     let mut object = |out: &mut Vec<u8>, body: &[u8]| {
@@ -186,7 +225,7 @@ fn write_pdf(pages: &[(DynamicImage, u32)], title: Option<&str>) -> Result<Vec<u
         format!("<< /Producer (Papercrab){title} >>").as_bytes(),
     );
     for ((image, dpi), id) in pages.iter().zip(&page_ids) {
-        let page = encode_page(image)?;
+        let page = encode_page(image, quality)?;
         let dpi = (*dpi).max(1) as f64;
         let (w, h) = (
             page.width as f64 * 72.0 / dpi,
@@ -244,42 +283,155 @@ fn write_pdf(pages: &[(DynamicImage, u32)], title: Option<&str>) -> Result<Vec<u
 }
 
 /// Erstellt das PDF aus den Seiten (Bild + Scanauflösung), mit OCR durchsuchbar, wenn gewünscht.
+/// Returns the recognized text when `opts.want_text` and OCR are on.
 pub fn create_pdf(
     pages: &[(DynamicImage, u32)],
     output: &Path,
     opts: &PdfOptions,
-) -> Result<(), PdfError> {
+) -> Result<Option<String>, PdfError> {
     if pages.is_empty() {
         return Err(PdfError::NoPages);
     }
-    if opts.ocr_enabled && !tool_present("ocrmypdf") {
+    // ocrmypdf does the text recognition, and the conversion to PDF/A.
+    let through_ocrmypdf = opts.ocr_enabled || opts.pdfa;
+    if through_ocrmypdf && !tool_present("ocrmypdf") {
         return Err(PdfError::ToolMissing(
             "ocrmypdf".into(),
             OCRMYPDF_PKG.into(),
         ));
     }
-    let pdf = write_pdf(pages, opts.title.as_deref())?;
-    if !opts.ocr_enabled {
+    let pdf = write_pdf(pages, opts.title.as_deref(), opts.quality)?;
+    if !through_ocrmypdf {
         std::fs::write(output, pdf)?;
-        return Ok(());
+        return Ok(None);
     }
     let raw = output.with_extension("raw.pdf");
+    let sidecar = output.with_extension("txt");
     std::fs::write(&raw, pdf)?;
-    let result = crate::command("ocrmypdf")
-        .arg("--language")
-        .arg(&opts.ocr_language)
-        .arg("--skip-text") // schon durchsuchbare Seiten nicht neu OCR-en
-        .arg(&raw)
-        .arg(output)
-        .output();
+    let mut cmd = crate::command("ocrmypdf");
+    // The language also when no text is read: ocrmypdf checks that its data is installed.
+    cmd.arg("--language").arg(&opts.ocr_language);
+    cmd.args([
+        "--output-type",
+        if opts.pdfa || opts.ocr_enabled {
+            "pdfa"
+        } else {
+            "pdf"
+        },
+    ]);
+    if opts.ocr_enabled {
+        cmd.arg("--skip-text"); // schon durchsuchbare Seiten nicht neu OCR-en
+        if opts.rotate_pages {
+            cmd.args([
+                "--rotate-pages",
+                "--rotate-pages-threshold",
+                ROTATE_CONFIDENCE,
+            ]);
+        }
+        if opts.want_text {
+            cmd.arg("--sidecar").arg(&sidecar);
+        }
+    } else {
+        // No time for the text recognition: only the conversion.
+        cmd.args(["--tesseract-timeout", "0"]);
+    }
+    let result = cmd.arg(&raw).arg(output).output();
     let _ = std::fs::remove_file(&raw);
+    let text = std::fs::read_to_string(&sidecar).ok();
+    let _ = std::fs::remove_file(&sidecar);
     let out = result.map_err(PdfError::Io)?;
     if !out.status.success() {
         return Err(PdfError::OcrMyPdf(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         ));
     }
-    Ok(())
+    Ok(text)
+}
+
+/// A file name from a document's text: its date and its first line, as
+/// `2026-03-12_Stadtwerke_Musterstadt_GmbH.pdf`. `None` when the text has neither.
+pub fn name_from_text(text: &str) -> Option<String> {
+    let date = date_in(text);
+    let title = text
+        .lines()
+        .map(|line| {
+            // Letters, digits and spaces only, so it is a file name everywhere.
+            let clean: String = line
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+                .collect();
+            clean.split_whitespace().collect::<Vec<_>>().join("_")
+        })
+        .find(|line| line.chars().filter(|c| c.is_alphabetic()).count() >= 6)
+        .map(|line| line.chars().take(40).collect::<String>())
+        .map(|line| line.trim_end_matches('_').to_string());
+    match (date, title) {
+        (None, None) => None,
+        (Some(date), None) => Some(format!("{date}.pdf")),
+        (None, Some(title)) => Some(format!("{title}.pdf")),
+        (Some(date), Some(title)) => Some(format!("{date}_{title}.pdf")),
+    }
+}
+
+/// The first date in the text, as `yyyy-mm-dd`: `12.03.2026`, `12/03/2026` (day first),
+/// `2026-03-12`, `12. März 2026`, `March 12, 2026`.
+fn date_in(text: &str) -> Option<String> {
+    const MONTHS: [&[&str]; 12] = [
+        &["jan"],
+        &["feb"],
+        &["mär", "mar"],
+        &["apr"],
+        &["mai", "may"],
+        &["jun"],
+        &["jul"],
+        &["aug"],
+        &["sep"],
+        &["okt", "oct"],
+        &["nov"],
+        &["dez", "dec"],
+    ];
+    let month_named = |word: &str| {
+        let word = word.to_lowercase();
+        MONTHS
+            .iter()
+            .position(|names| names.iter().any(|n| word.starts_with(n)))
+            .map(|i| i as u32 + 1)
+    };
+    let valid = |y: u32, m: u32, d: u32| {
+        ((1900..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d))
+            .then(|| format!("{y:04}-{m:02}-{d:02}"))
+    };
+    // Words, with the punctuation around numbers kept as separators.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for (i, word) in words.iter().enumerate() {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let numbers: Vec<u32> = word
+            .split(['.', '/', '-'])
+            .map(|p| p.parse().unwrap_or(u32::MAX))
+            .collect();
+        if let [a, b, c] = numbers[..] {
+            // 2026-03-12, or day first.
+            if let Some(date) = valid(a, b, c).or_else(|| valid(c, b, a)) {
+                return Some(date);
+            }
+        }
+        // "12. März 2026" and "March 12, 2026".
+        let number = |w: &&str| {
+            w.trim_matches(|c: char| !c.is_ascii_digit())
+                .parse::<u32>()
+                .ok()
+        };
+        if let (Some(next), Some(year)) = (words.get(i + 1), words.get(i + 2).and_then(number)) {
+            let date = match (number(&word), month_named(next)) {
+                (Some(day), Some(month)) => valid(year, month, day),
+                _ => month_named(word).and_then(|month| valid(year, month, number(next)?)),
+            };
+            if date.is_some() {
+                return date;
+            }
+        }
+    }
+    None
 }
 
 /// `path` with `-<number>` before its extension (`scan.pdf` → `scan-2.pdf`), for the PDFs of
@@ -399,7 +551,7 @@ mod tests {
             (DynamicImage::ImageLuma8(gray), 150),
             (DynamicImage::ImageRgb8(color), 100),
         ];
-        let pdf = write_pdf(&pages, Some("Brief (Bank)")).unwrap();
+        let pdf = write_pdf(&pages, Some("Brief (Bank)"), Quality::Normal).unwrap();
         assert_valid_structure(&pdf);
         let text = String::from_utf8_lossy(&pdf);
         // A4 at 300 dpi stays A4 (595.2 × 841.92 pt).
@@ -438,6 +590,41 @@ mod tests {
             Path::new("/scans/scan_2026.11.30-2.pdf")
         );
         assert_eq!(numbered(Path::new("scan"), Some(1)), Path::new("scan-1"));
+    }
+
+    #[test]
+    fn smaller_quality_makes_smaller_files() {
+        // A page with some texture, so the compression has something to drop.
+        let noisy = image::GrayImage::from_fn(300, 400, |x, y| {
+            image::Luma([((x * 7 + y * 13) % 200 + ((x * y) % 50)) as u8])
+        });
+        let pages = vec![(DynamicImage::ImageLuma8(noisy), 150)];
+        let size = |q| write_pdf(&pages, None, q).unwrap().len();
+        assert!(size(Quality::Small) < size(Quality::Normal));
+        assert!(size(Quality::Normal) < size(Quality::High));
+    }
+
+    #[test]
+    fn file_names_come_from_the_documents_text() {
+        let letter = "Stadtwerke Musterstadt GmbH\n\nMusterstraße 12, 12345 Musterstadt\nMusterstadt, den 12. März 2026\nRechnung Nr. 2026-00417";
+        assert_eq!(
+            name_from_text(letter).as_deref(),
+            Some("2026-03-12_Stadtwerke_Musterstadt_GmbH.pdf")
+        );
+        assert_eq!(date_in("Datum: 03.11.2025.").as_deref(), Some("2025-11-03"));
+        assert_eq!(date_in("on 2024-02-29, we").as_deref(), Some("2024-02-29"));
+        assert_eq!(
+            date_in("Invoice of March 5, 2026").as_deref(),
+            Some("2026-03-05")
+        );
+        assert_eq!(date_in("dated 7/8/2023").as_deref(), Some("2023-08-07"));
+        // Not dates: a phone number, an invoice number, a version.
+        assert_eq!(date_in("Tel. 0123/456789, Nr. 2026-00417, v1.2.3"), None);
+        assert_eq!(name_from_text("12\n--\n"), None);
+        assert_eq!(
+            name_from_text("  \n(c) ACME Corp. / Rechnung: 4711 — Kopie für Ihre Unterlagen und noch mehr Text\n").as_deref(),
+            Some("c_ACME_Corp_Rechnung_4711_Kopie_für_Ihre.pdf")
+        );
     }
 
     #[test]

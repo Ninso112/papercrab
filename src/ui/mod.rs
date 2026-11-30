@@ -147,6 +147,8 @@ enum Delivery {
     File(PathBuf),
     /// The Paperless-ngx consume folder.
     Paperless(PathBuf),
+    /// The target folder, under the name from the file name pattern (or the content).
+    Folder(PathBuf),
 }
 
 pub struct ScanApp {
@@ -181,6 +183,10 @@ pub struct ScanApp {
     redo: Vec<Snapshot>,
     /// A brightness/contrast slider is being moved (one undo step for the whole move).
     adjusting: bool,
+    /// One-click scan: when the scan is done, the PDF is made and delivered right away.
+    quick: bool,
+    /// The stack is cleared once the PDF job that is running has delivered (one-click scan).
+    clear_after_pdf: bool,
 
     scan: Option<ScanHandle>,
     pending_scan: PendingScan,
@@ -253,6 +259,8 @@ impl ScanApp {
             undo: Vec::new(),
             redo: Vec::new(),
             adjusting: false,
+            quick: false,
+            clear_after_pdf: false,
             scan: None,
             pending_scan: PendingScan::None,
             cancel: CancelToken::new(),
@@ -671,6 +679,9 @@ impl ScanApp {
             return;
         }
         self.error = None;
+        if kind == PendingScan::Fronts {
+            self.quick = false;
+        }
         self.pending_scan = kind;
         let Some(request) = self.build_request(kind) else {
             self.error = Some(t("No scanner selected.").into());
@@ -690,6 +701,37 @@ impl ScanApp {
             PendingScan::Backs => t("Scanning back sides…").into(),
             PendingScan::MorePage => t("Scanning another page…").into(),
         };
+    }
+
+    /// Where a one-click scan delivers: Paperless if its folder is set, else the target folder.
+    fn quick_delivery(&self) -> Option<Delivery> {
+        self.paperless_dir
+            .clone()
+            .map(Delivery::Paperless)
+            .or_else(|| self.target_dir.clone().map(Delivery::Folder))
+    }
+
+    /// Scans and, when the scan is done, makes the PDF and delivers it without further clicks.
+    fn start_quick_scan(&mut self) {
+        if self.quick_delivery().is_none() {
+            return;
+        }
+        self.start_scan(PendingScan::Fronts);
+        self.quick = self.scanning;
+    }
+
+    /// After a scan: a one-click scan goes on to the PDF, unless the back sides of a two-pass
+    /// duplex scan are still to come.
+    fn after_scan(&mut self, kind: PendingScan) {
+        let backs_to_come = kind == PendingScan::Fronts && !self.pending_fronts.is_empty();
+        if !self.quick || backs_to_come || self.pages.is_empty() {
+            return;
+        }
+        self.quick = false;
+        if let Some(delivery) = self.quick_delivery() {
+            self.start_pdf_job(self.config.filename_for_now(), delivery);
+            self.clear_after_pdf = self.pdf_job.is_some();
+        }
     }
 
     fn cancel_scan(&mut self) {
@@ -715,6 +757,7 @@ impl ScanApp {
                 match outcome {
                     ScanOutcome::Ok { pages, unreadable } => {
                         self.on_scan_finished(kind, pages);
+                        self.after_scan(kind);
                         if !unreadable.is_empty() {
                             self.error = Some(tf!(
                                 "{} page(s) could not be read: {}",
@@ -724,6 +767,7 @@ impl ScanApp {
                         }
                     }
                     ScanOutcome::Err(error) => {
+                        self.quick = false;
                         if !matches!(error, crate::error::ScanError::Cancelled) {
                             self.error = Some(error.to_string());
                             self.status = t("Scan failed").into();
@@ -987,7 +1031,11 @@ impl ScanApp {
                 return;
             }
         };
-        let options = self.pdf_options();
+        let mut options = self.pdf_options();
+        // A name from the content only where no name was picked by hand.
+        options.want_text = self.config.name_from_content
+            && options.ocr_enabled
+            && !matches!(delivery, Delivery::File(_));
         let job_dir = self
             .temp_root
             .join(format!("pdf-{}", chrono::Utc::now().timestamp_millis()));
@@ -1012,8 +1060,14 @@ impl ScanApp {
                             )
                         })
                         .collect();
-                    let pdf_path = pdf::numbered(&job_dir.join(&output_name), number);
-                    pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
+                    let mut pdf_path = pdf::numbered(&job_dir.join(&output_name), number);
+                    let text =
+                        pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
+                    if let Some(name) = text.as_deref().and_then(pdf::name_from_text) {
+                        let named = job_dir.join(name);
+                        std::fs::rename(&pdf_path, &named).map_err(|e| e.to_string())?;
+                        pdf_path = named;
+                    }
                     files.push(match &delivery {
                         Delivery::File(output) => {
                             let output = pdf::numbered(output, number);
@@ -1021,16 +1075,17 @@ impl ScanApp {
                                 .map_err(|e| format!("{}: {e}", output.display()))?;
                             output
                         }
-                        Delivery::Paperless(consume) => {
-                            pdf::send_to_paperless(&pdf_path, consume).map_err(|e| e.to_string())?
+                        // Never over a file that is there: a number is added instead.
+                        Delivery::Paperless(dir) | Delivery::Folder(dir) => {
+                            pdf::send_to_paperless(&pdf_path, dir).map_err(|e| e.to_string())?
                         }
                     });
                 }
                 let message = match (&delivery, files.as_slice()) {
-                    (Delivery::File(_), [file]) => {
+                    (Delivery::File(_) | Delivery::Folder(_), [file]) => {
                         tf!("PDF saved: {}", file.display())
                     }
-                    (Delivery::File(_), files) => tf!(
+                    (Delivery::File(_) | Delivery::Folder(_), files) => tf!(
                         "{} PDFs saved, the first: {}",
                         files.len(),
                         files[0].display()
@@ -1061,9 +1116,17 @@ impl ScanApp {
                 if let Err(error) = self.config.save() {
                     self.error = Some(error.to_string());
                 }
+                // A one-click scan is delivered: the stack is free for the next one.
+                if std::mem::take(&mut self.clear_after_pdf) {
+                    self.checkpoint();
+                    self.pages.clear();
+                    self.selected_page = None;
+                    self.pending_fronts.clear();
+                }
             }
             Ok(Err(error)) => {
                 self.pdf_job = None;
+                self.clear_after_pdf = false;
                 self.error = Some(error);
                 self.status = t("PDF failed").into();
             }
@@ -1080,6 +1143,10 @@ impl ScanApp {
             ocr_enabled: self.ocr_enabled,
             ocr_language: self.ocr_language.clone(),
             title: None,
+            quality: self.config.pdf_quality,
+            pdfa: self.config.pdfa,
+            rotate_pages: self.config.rotate_pages,
+            want_text: false,
         }
     }
 
@@ -1346,6 +1413,10 @@ impl ScanApp {
         } else if pressed(cmd, Key::S) {
             if !self.pages.is_empty() {
                 self.save_pdf_dialog();
+            }
+        } else if pressed(cmd | Modifiers::SHIFT, Key::Enter) {
+            if !self.scanning && self.current_device().is_some() {
+                self.start_quick_scan();
             }
         } else if pressed(cmd, Key::Enter) {
             if !self.scanning && self.current_device().is_some() {
@@ -1901,6 +1972,32 @@ impl ScanApp {
                             .clicked()
                         {
                             self.start_scan(PendingScan::Fronts);
+                        }
+                        // One click from paper to PDF: scan, make the PDF, deliver it.
+                        let (quick_text, quick_hint) = match self.quick_delivery() {
+                            Some(Delivery::Paperless(_)) => (
+                                t("Scan and send to Paperless"),
+                                t("Scans, makes the PDF and sends it to Paperless, without further clicks."),
+                            ),
+                            Some(_) => (
+                                t("Scan and save"),
+                                t("Scans, makes the PDF and saves it in the target folder, without further clicks."),
+                            ),
+                            None => (
+                                t("Scan and save"),
+                                t("Set a Paperless or target folder in Settings to scan and save with one click."),
+                            ),
+                        };
+                        if ui
+                            .add_enabled(
+                                self.current_device().is_some() && self.quick_delivery().is_some(),
+                                theme::secondary(quick_text),
+                            )
+                            .on_hover_text(quick_hint)
+                            .on_disabled_hover_text(quick_hint)
+                            .clicked()
+                        {
+                            self.start_quick_scan();
                         }
                     }
 
@@ -2489,6 +2586,24 @@ impl ScanApp {
                             ui.add(egui::TextEdit::singleline(&mut self.ocr_language).desired_width(90.0).hint_text("deu"));
                         });
                         ui.label(RichText::new(t("Tesseract language code, e.g. eng or eng+deu.")).size(10.5).color(MUTED));
+                        ui.add_enabled(self.ocr_enabled, egui::Checkbox::new(&mut self.config.rotate_pages, t("Turn pages the right way up")))
+                            .on_hover_text(t("Pages scanned upside down or sideways are turned by the text on them. Needs OCR."));
+                        ui.add_enabled(self.ocr_enabled, egui::Checkbox::new(&mut self.config.name_from_content, t("Name PDFs after their content")))
+                            .on_hover_text(t("PDFs sent to Paperless or saved with one click are named after their date and first line, like 2026-03-12_Stadtwerke_Musterstadt.pdf. Needs OCR."));
+                        ui.checkbox(&mut self.config.pdfa, t("Archival format (PDF/A)"))
+                            .on_hover_text(t("PDF/A is made for long-term archives. With OCR, PDFs are PDF/A already; without it, this needs ocrmypdf too."));
+                        ui.horizontal(|ui| {
+                            ui.label(t("Quality"));
+                            for (quality, label) in [
+                                (pdf::Quality::Small, t("Small file")),
+                                (pdf::Quality::Normal, t("Normal")),
+                                (pdf::Quality::High, t("High")),
+                            ] {
+                                if choice_button(ui, label, self.config.pdf_quality == quality, true) {
+                                    self.config.pdf_quality = quality;
+                                }
+                            }
+                        });
                         ui.add_space(10.0);
                         ui.label(t("File name pattern"));
                         ui.add(
@@ -2597,6 +2712,7 @@ impl ScanApp {
                         egui::Grid::new("shortcuts").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
                         for (keys, action) in [
                             (format!("{ctrl}+Enter"), t("Scan")),
+                            (format!("{ctrl}+{shift}+Enter"), t("Scan and save")),
                             ("Esc".to_string(), t("Stop scan")),
                             (format!("{ctrl}+S"), t("Save as PDF")),
                             (t("Left / Right").to_string(), t("Previous / next page")),

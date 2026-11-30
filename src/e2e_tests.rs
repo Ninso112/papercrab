@@ -159,7 +159,7 @@ fn scanned_pages_become_a_pdf_with_the_right_page_size() {
     let opts = PdfOptions {
         ocr_enabled: true,
         ocr_language: "deu".into(),
-        title: None,
+        ..Default::default()
     };
     create_pdf(&files, &ocr, &opts).unwrap();
     pdf_bytes(&ocr);
@@ -222,4 +222,48 @@ fn update_installs_a_download_with_its_own_installer() {
         .join(".local/share/applications/papercrab.desktop")
         .is_file());
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// A letter scanned upside down, through the real ocrmypdf: the page is turned by its text,
+/// the text comes back and names the file, and the PDF is PDF/A. And PDF/A without OCR.
+#[test]
+#[ignore = "needs ocrmypdf with German and orientation data"]
+fn ocr_turns_names_and_archives_a_letter() {
+    let dir = make_temp_dir().unwrap();
+    let letter = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/letter_de.png"
+    ))
+    .unwrap();
+    let upside_down = vec![(letter.rotate180(), 150)];
+
+    let opts = PdfOptions {
+        ocr_enabled: true,
+        ocr_language: "deu".into(),
+        rotate_pages: true,
+        want_text: true,
+        ..Default::default()
+    };
+    let out = dir.join("letter.pdf");
+    let text = create_pdf(&upside_down, &out, &opts)
+        .unwrap()
+        .expect("text");
+    // Readable only if the page was turned.
+    assert!(text.contains("Stadtwerke Musterstadt"), "{text}");
+    let name = crate::pdf::name_from_text(&text).expect("a name");
+    assert!(name.ends_with("_Stadtwerke_Musterstadt_GmbH.pdf"), "{name}");
+    assert!(name.starts_with("2026-"), "{name}");
+    let bytes = pdf_bytes(&out);
+    assert!(bytes.windows(6).any(|w| w == b"pdfaid"), "PDF/A with OCR");
+
+    // Without OCR, PDF/A is a conversion only: no text, but the archive format.
+    let plain = PdfOptions {
+        ocr_language: "deu".into(),
+        pdfa: true,
+        ..Default::default()
+    };
+    let out = dir.join("archive.pdf");
+    assert!(create_pdf(&upside_down, &out, &plain).unwrap().is_none());
+    assert!(pdf_bytes(&out).windows(6).any(|w| w == b"pdfaid"));
+    let _ = std::fs::remove_dir_all(dir);
 }
