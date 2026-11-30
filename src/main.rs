@@ -7,6 +7,8 @@
 mod i18n;
 mod config;
 mod error;
+mod image_ops;
+mod import;
 mod pdf;
 mod scanner;
 mod ui;
@@ -100,4 +102,16 @@ pub fn command(program: &str) -> std::process::Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Opens a file or folder with the system's program for it.
+pub fn open_in_system(path: &std::path::Path) -> std::io::Result<()> {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    command(opener).arg(path).spawn().map(|_| ())
 }

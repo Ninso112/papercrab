@@ -282,6 +282,20 @@ pub fn create_pdf(
     Ok(())
 }
 
+/// `path` with `-<number>` before its extension (`scan.pdf` → `scan-2.pdf`), for the PDFs of
+/// a split stack; unchanged without a number.
+pub fn numbered(path: &Path, number: Option<usize>) -> PathBuf {
+    let Some(number) = number else {
+        return path.to_path_buf();
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match path.extension() {
+        Some(ext) => format!("{stem}-{number}.{}", ext.to_string_lossy()),
+        None => format!("{stem}-{number}"),
+    };
+    path.with_file_name(name)
+}
+
 /// Sendet ein PDF in einen Paperless-ngx-Consume-Ordner, ohne vorhandene Dateien zu überschreiben.
 pub fn send_to_paperless(pdf: &Path, consume_dir: &Path) -> Result<PathBuf, PdfError> {
     std::fs::create_dir_all(consume_dir)?;
@@ -417,6 +431,17 @@ mod tests {
         assert_eq!(raw.len(), row * 3508);
         assert_eq!(raw[4 * row], 0b1110_1111);
         assert_eq!(raw[0], 0xff);
+    }
+
+    #[test]
+    fn split_documents_get_numbered_names() {
+        let path = Path::new("/scans/scan_2026.11.30.pdf");
+        assert_eq!(numbered(path, None), path);
+        assert_eq!(
+            numbered(path, Some(2)),
+            Path::new("/scans/scan_2026.11.30-2.pdf")
+        );
+        assert_eq!(numbered(Path::new("scan"), Some(1)), Path::new("scan-1"));
     }
 
     #[test]

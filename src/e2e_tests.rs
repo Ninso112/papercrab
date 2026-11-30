@@ -54,7 +54,12 @@ fn request(source: SourceKind, picture: &str) -> ScanRequest {
 }
 
 fn scan(request: ScanRequest, cancel: CancelToken) -> Result<Vec<ScannedPage>, ScanError> {
-    let handle = spawn_scan(Arc::new(ScanimageBackend::new()), request, cancel);
+    let handle = spawn_scan(
+        Arc::new(ScanimageBackend::new()),
+        request,
+        cancel,
+        Default::default(),
+    );
     match handle.result.recv().expect("scan thread result") {
         ScanOutcome::Ok { pages, unreadable } => {
             assert!(unreadable.is_empty(), "unreadable pages: {unreadable:?}");

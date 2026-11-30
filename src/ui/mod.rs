@@ -141,7 +141,24 @@ struct Page {
     /// Share of dark pixels, for the blank page check (`blank::is_blank`).
     ink: f64,
     dpi: u32,
+    /// Brightness and contrast, -100 to 100; applied for the preview and in the PDF.
+    brightness: i32,
+    contrast: i32,
     texture: Option<egui::TextureHandle>,
+}
+
+/// A page on its way into a PDF: image, resolution, brightness, contrast.
+type PdfPage = (Arc<image::DynamicImage>, u32, i32, i32);
+
+/// A finished PDF job: the status message and the files written, or the error.
+type PdfResult = Result<(String, Vec<PathBuf>), String>;
+
+/// Where a finished PDF goes.
+enum Delivery {
+    /// The file the user picked.
+    File(PathBuf),
+    /// The Paperless-ngx consume folder.
+    Paperless(PathBuf),
 }
 
 pub struct ScanApp {
@@ -154,7 +171,9 @@ pub struct ScanApp {
     /// Profil, das angewendet wird, sobald die Optionen seines Geräts gelesen sind.
     pending_profile: Option<DeviceProfile>,
     /// Laufende PDF-/OCR-Erstellung (Ergebnis: Statusmeldung oder Fehler).
-    pdf_job: Option<Receiver<Result<String, String>>>,
+    pdf_job: Option<Receiver<PdfResult>>,
+    /// Files being read into pages (added through the dialog or dropped on the window).
+    import_job: Option<Receiver<(Vec<ScannedPage>, Vec<String>)>>,
 
     source_value: Option<String>,
     mode_value: Option<String>,
@@ -172,6 +191,8 @@ pub struct ScanApp {
     pending_fronts: Vec<u64>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// A brightness/contrast slider is being moved (one undo step for the whole move).
+    adjusting: bool,
 
     scan: Option<ScanHandle>,
     pending_scan: PendingScan,
@@ -228,6 +249,7 @@ impl ScanApp {
             loader: None,
             pending_profile: config.default_profile().cloned(),
             pdf_job: None,
+            import_job: None,
             source_value: None,
             mode_value: None,
             color_mode: ColorMode::Gray,
@@ -242,6 +264,7 @@ impl ScanApp {
             pending_fronts: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            adjusting: false,
             scan: None,
             pending_scan: PendingScan::None,
             cancel: CancelToken::new(),
@@ -693,7 +716,11 @@ impl ScanApp {
             return;
         };
         self.cancel = CancelToken::new();
-        let handle = spawn_scan(self.backend.clone(), request, self.cancel.clone());
+        let tidy = crate::image_ops::Tidy {
+            straighten: self.config.straighten,
+            trim_borders: self.config.trim_borders,
+        };
+        let handle = spawn_scan(self.backend.clone(), request, self.cancel.clone(), tidy);
         self.scan = Some(handle);
         self.scanning = true;
         self.progress_pages = 0;
@@ -788,6 +815,8 @@ impl ScanApp {
                     image: Arc::new(page.image),
                     ink: page.ink,
                     dpi: page.dpi,
+                    brightness: 0,
+                    contrast: 0,
                     texture: None,
                 }
             })
@@ -968,7 +997,17 @@ impl ScanApp {
     fn page_texture(&mut self, ctx: &egui::Context, index: usize) -> Option<egui::TextureHandle> {
         let page = self.pages.get_mut(index)?;
         if page.texture.is_none() {
-            let color = dynimage_to_colorimage(&page.image);
+            let color = if page.brightness == 0 && page.contrast == 0 {
+                dynimage_to_colorimage(&page.image)
+            } else {
+                // Adjusting the small preview copy keeps the sliders quick.
+                let small = page.image.thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE);
+                dynimage_to_colorimage(&crate::image_ops::adjust(
+                    &small,
+                    page.brightness,
+                    page.contrast,
+                ))
+            };
             page.texture = Some(ctx.load_texture(
                 format!("scan-page-{}", page.id),
                 color,
@@ -978,8 +1017,9 @@ impl ScanApp {
         page.texture.clone()
     }
 
-    /// Seiten fürs PDF (ohne Leerseiten, falls gewünscht), als Kopie für den Hintergrund-Thread.
-    fn pdf_source_pages(&self) -> Result<Vec<(image::DynamicImage, u32)>, String> {
+    /// The pages for the PDFs: one list per document (several when the stack is split at blank
+    /// sheets), without blank pages if those are to be removed.
+    fn pdf_documents(&self) -> Result<Vec<Vec<PdfPage>>, String> {
         if self.pages.is_empty() {
             return Err(t(
                 "Scan at least one page first.",
@@ -987,30 +1027,42 @@ impl ScanApp {
             )
             .into());
         }
-        let pages: Vec<_> = self
-            .pages
-            .iter()
-            .filter(|page| !(self.remove_blank_pages && self.is_blank(page)))
-            .map(|page| ((*page.image).clone(), page.dpi))
+        let blank: Vec<bool> = self.pages.iter().map(|page| self.is_blank(page)).collect();
+        let documents = if self.config.split_at_blank {
+            let sides = if self.duplex == DuplexMode::Off { 1 } else { 2 };
+            crate::scanner::blank::split_at_blank_sheets(&blank, sides)
+        } else {
+            vec![(0..self.pages.len()).collect()]
+        };
+        let documents: Vec<Vec<PdfPage>> = documents
+            .into_iter()
+            .map(|pages| {
+                pages
+                    .into_iter()
+                    .filter(|&i| !(self.remove_blank_pages && blank[i]))
+                    .map(|i| {
+                        let page = &self.pages[i];
+                        (page.image.clone(), page.dpi, page.brightness, page.contrast)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|pages| !pages.is_empty())
             .collect();
-        if pages.is_empty() {
+        if documents.is_empty() {
             return Err(t(
                 "No pages left after the blank-page filter.",
                 "Nach dem Leerseiten-Filter sind keine Seiten übrig.",
             )
             .into());
         }
-        Ok(pages)
+        Ok(documents)
     }
 
-    /// Erstellt das PDF im Hintergrund; `deliver` legt es am Ziel ab und liefert die Statusmeldung.
-    fn start_pdf_job(
-        &mut self,
-        output_name: String,
-        deliver: impl FnOnce(&std::path::Path) -> Result<String, String> + Send + 'static,
-    ) {
-        let pages = match self.pdf_source_pages() {
-            Ok(pages) => pages,
+    /// Makes the PDFs in the background and puts each where `delivery` says. `output_name` is
+    /// the file name; several documents get -1, -2, … added.
+    fn start_pdf_job(&mut self, output_name: String, delivery: Delivery) {
+        let documents = match self.pdf_documents() {
+            Ok(documents) => documents,
             Err(error) => {
                 self.error = Some(error);
                 return;
@@ -1032,9 +1084,55 @@ impl ScanApp {
         self.pdf_job = Some(spawn_job(move || {
             let result = (|| {
                 std::fs::create_dir_all(&job_dir).map_err(|e| e.to_string())?;
-                let pdf_path = job_dir.join(&output_name);
-                pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
-                deliver(&pdf_path)
+                let count = documents.len();
+                let mut files = Vec::with_capacity(count);
+                for (n, document) in documents.iter().enumerate() {
+                    let number = (count > 1).then_some(n + 1);
+                    let pages: Vec<_> = document
+                        .iter()
+                        .map(|(image, dpi, brightness, contrast)| {
+                            (
+                                crate::image_ops::adjust(image, *brightness, *contrast),
+                                *dpi,
+                            )
+                        })
+                        .collect();
+                    let pdf_path = pdf::numbered(&job_dir.join(&output_name), number);
+                    pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
+                    files.push(match &delivery {
+                        Delivery::File(output) => {
+                            let output = pdf::numbered(output, number);
+                            std::fs::copy(&pdf_path, &output)
+                                .map_err(|e| format!("{}: {e}", output.display()))?;
+                            output
+                        }
+                        Delivery::Paperless(consume) => {
+                            pdf::send_to_paperless(&pdf_path, consume).map_err(|e| e.to_string())?
+                        }
+                    });
+                }
+                let message = match (&delivery, files.as_slice()) {
+                    (Delivery::File(_), [file]) => {
+                        tf!("PDF saved: {}", "PDF gespeichert: {}", file.display())
+                    }
+                    (Delivery::File(_), files) => tf!(
+                        "{} PDFs saved, the first: {}",
+                        "{} PDFs gespeichert, das erste: {}",
+                        files.len(),
+                        files[0].display()
+                    ),
+                    (Delivery::Paperless(_), [file]) => tf!(
+                        "Sent to Paperless: {}",
+                        "An Paperless gesendet: {}",
+                        file.display()
+                    ),
+                    (Delivery::Paperless(_), files) => tf!(
+                        "{} PDFs sent to Paperless.",
+                        "{} PDFs an Paperless gesendet.",
+                        files.len()
+                    ),
+                };
+                Ok((message, files))
             })();
             let _ = std::fs::remove_dir_all(&job_dir);
             result
@@ -1046,9 +1144,13 @@ impl ScanApp {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok(message)) => {
+            Ok(Ok((message, files))) => {
                 self.pdf_job = None;
                 self.status = message;
+                self.config.remember_files(&files);
+                if let Err(error) = self.config.save() {
+                    self.error = Some(error.to_string());
+                }
             }
             Ok(Err(error)) => {
                 self.pdf_job = None;
@@ -1082,7 +1184,7 @@ impl ScanApp {
         if self.pdf_job.is_some() {
             return;
         }
-        if let Err(error) = self.pdf_source_pages().map(|_| ()) {
+        if let Err(error) = self.pdf_documents().map(|_| ()) {
             self.error = Some(error);
             return;
         }
@@ -1103,14 +1205,7 @@ impl ScanApp {
         if output.extension().is_none() {
             output.set_extension("pdf");
         }
-        self.start_pdf_job(suggested, move |pdf_path| {
-            std::fs::copy(pdf_path, &output).map_err(|e| format!("{}: {e}", output.display()))?;
-            Ok(tf!(
-                "PDF saved: {}",
-                "PDF gespeichert: {}",
-                output.display()
-            ))
-        });
+        self.start_pdf_job(suggested, Delivery::File(output));
     }
 
     fn send_to_paperless(&mut self) {
@@ -1129,15 +1224,87 @@ impl ScanApp {
             return;
         };
         let suggested = self.config.filename_for_now();
-        self.start_pdf_job(suggested, move |pdf_path| {
-            let destination =
-                pdf::send_to_paperless(pdf_path, &consume).map_err(|e| e.to_string())?;
-            Ok(tf!(
-                "Sent to Paperless: {}",
-                "An Paperless gesendet: {}",
-                destination.display()
-            ))
-        });
+        self.start_pdf_job(suggested, Delivery::Paperless(consume));
+    }
+
+    /// Asks for image or PDF files and adds their pages to the stack.
+    fn add_files_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(t("Add pages from files", "Seiten aus Dateien hinzufügen"))
+            .add_filter(
+                t("Images and PDFs", "Bilder und PDFs"),
+                crate::import::EXTENSIONS,
+            );
+        if let Some(dir) = &self.target_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(files) = dialog.pick_files() {
+            self.import_files(files);
+        }
+    }
+
+    /// Reads the files in the background; their pages join the stack when it is done.
+    fn import_files(&mut self, mut files: Vec<PathBuf>) {
+        if files.is_empty() || self.import_job.is_some() || self.scanning {
+            return;
+        }
+        files.sort();
+        self.error = None;
+        self.status = tf!(
+            "Reading {} file(s)…",
+            "{} Datei(en) werden gelesen…",
+            files.len()
+        );
+        let dpi = self.resolution;
+        self.import_job = Some(spawn_job(move || crate::import::load(&files, dpi)));
+    }
+
+    fn poll_import(&mut self) {
+        let Some(rx) = &self.import_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((pages, failed)) => {
+                self.import_job = None;
+                if !pages.is_empty() {
+                    self.on_scan_finished(PendingScan::None, pages);
+                } else {
+                    self.status = t("No pages added.", "Keine Seiten hinzugefügt.").into();
+                }
+                if !failed.is_empty() {
+                    self.error = Some(tf!(
+                        "{} file(s) could not be read: {}",
+                        "{} Datei(en) konnten nicht gelesen werden: {}",
+                        failed.len(),
+                        failed.join("; ")
+                    ));
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.import_job = None,
+        }
+    }
+
+    /// Straightens the selected page (as the scan does when that is switched on).
+    fn straighten_selected(&mut self) {
+        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+            return;
+        };
+        let skew = crate::image_ops::skew_degrees(&self.pages[index].image);
+        if skew == 0.0 {
+            self.status = t("The page is straight.", "Die Seite ist gerade.").into();
+            return;
+        }
+        self.checkpoint();
+        let page = &mut self.pages[index];
+        page.image = Arc::new(crate::image_ops::rotate(&page.image, -skew));
+        page.ink = crate::scanner::blank::ink_fraction(&page.image);
+        page.texture = None;
+        self.status = tf!(
+            "Straightened by {}°.",
+            "Um {}° gerade gerückt.",
+            format!("{:.1}", skew.abs())
+        );
     }
 
     fn sync_config(&mut self) {
@@ -1335,7 +1502,10 @@ impl ScanApp {
     }
 
     fn busy(&self) -> bool {
-        self.scanning || self.loader.is_some() || self.pdf_job.is_some()
+        self.scanning
+            || self.loader.is_some()
+            || self.pdf_job.is_some()
+            || self.import_job.is_some()
     }
 }
 
@@ -1346,7 +1516,18 @@ impl eframe::App for ScanApp {
         self.poll_loader();
         self.poll_pdf_job();
         self.poll_update();
+        self.poll_import();
         self.handle_shortcuts(&ctx);
+        // Files dropped on the window join the stack.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        self.import_files(dropped);
         if self.update_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -1497,6 +1678,8 @@ impl ScanApp {
             }
         }
 
+        self.recent_ui(ui);
+
         ui.allocate_space(Vec2::new(1.0, (ui.available_height() - 146.0).max(12.0)));
         theme::soft_card().show(ui, |ui| {
             ui.set_width(190.0);
@@ -1535,6 +1718,78 @@ impl ScanApp {
                 .color(MUTED),
             );
         });
+    }
+
+    /// The PDFs saved last: click opens one, the menu shows its folder.
+    fn recent_ui(&mut self, ui: &mut egui::Ui) {
+        // As many as fit above the scanner card.
+        let room = ((ui.available_height() - 146.0 - 44.0) / 22.0)
+            .floor()
+            .max(0.0) as usize;
+        let files: Vec<PathBuf> = self
+            .config
+            .recent_files
+            .iter()
+            .take(room)
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        ui.add_space(18.0);
+        ui.label(RichText::new(t("RECENT", "ZULETZT")).size(9.5).color(FAINT));
+        ui.add_space(2.0);
+        let mut open = None;
+        let mut forget = None;
+        for file in &files {
+            let name = file
+                .file_name()
+                .unwrap_or(file.as_os_str())
+                .to_string_lossy();
+            let entry = ui
+                .add(
+                    egui::Label::new(RichText::new(truncate(&name, 28)).size(11.5).color(MUTED))
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(file.display().to_string());
+            if entry.clicked() {
+                open = Some(file.clone());
+            }
+            entry.context_menu(|ui| {
+                if ui.button(t("Open", "Öffnen")).clicked() {
+                    open = Some(file.clone());
+                    ui.close();
+                }
+                if ui.button(t("Show in folder", "Im Ordner zeigen")).clicked() {
+                    open = file.parent().map(|dir| dir.to_path_buf());
+                    ui.close();
+                }
+                if ui
+                    .button(t("Remove from this list", "Aus dieser Liste entfernen"))
+                    .clicked()
+                {
+                    forget = Some(file.clone());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(path) = open {
+            if !path.exists() {
+                self.error = Some(tf!(
+                    "{} is no longer there.",
+                    "{} ist nicht mehr vorhanden.",
+                    path.display()
+                ));
+                forget = Some(path);
+            } else if let Err(error) = crate::open_in_system(&path) {
+                self.error = Some(format!("{}: {error}", path.display()));
+            }
+        }
+        if let Some(path) = forget {
+            self.config.recent_files.retain(|f| *f != path);
+            let _ = self.config.save();
+        }
     }
 
     fn header_ui(&mut self, ui: &mut egui::Ui) {
@@ -1902,7 +2157,10 @@ impl ScanApp {
             ui.add_space(8.0);
 
             let filmstrip_height = 132.0;
-            let image_height = (ui.available_height() - filmstrip_height - 10.0).max(180.0);
+            // Brightness, contrast and straighten: one row, two where the card is narrow.
+            let tools_height = if width < 560.0 { 62.0 } else { 34.0 };
+            let image_height =
+                (ui.available_height() - filmstrip_height - tools_height - 82.0).max(180.0);
             Frame::new()
                 .fill(INPUT)
                 .stroke(Stroke::new(1.0, BORDER_SOFT))
@@ -1944,9 +2202,94 @@ impl ScanApp {
                     }
                 });
 
+            if width < 560.0 {
+                ui.horizontal(|ui| self.page_sliders_ui(ui));
+                ui.horizontal(|ui| self.page_buttons_ui(ui));
+            } else {
+                ui.horizontal(|ui| {
+                    self.page_sliders_ui(ui);
+                    self.page_buttons_ui(ui);
+                });
+            }
             ui.add_space(10.0);
             self.filmstrip_ui(ui, filmstrip_height);
         });
+    }
+
+    /// Brightness and contrast of the selected page.
+    fn page_sliders_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+            return;
+        };
+        let (mut brightness, mut contrast) =
+            (self.pages[index].brightness, self.pages[index].contrast);
+        ui.spacing_mut().slider_width = 84.0;
+        let small = |text: &str| RichText::new(text).size(10.5).color(MUTED);
+        ui.label(small(t("Brightness", "Helligkeit")));
+        let b = ui.add(egui::Slider::new(&mut brightness, -100..=100).show_value(false));
+        ui.label(small(t("Contrast", "Kontrast")));
+        let c = ui.add(egui::Slider::new(&mut contrast, -100..=100).show_value(false));
+        if b.changed() || c.changed() {
+            // One undo step for a whole move of the slider.
+            if !self.adjusting {
+                self.checkpoint();
+                self.adjusting = true;
+            }
+            let page = &mut self.pages[index];
+            page.brightness = brightness;
+            page.contrast = contrast;
+            page.texture = None;
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.adjusting = false;
+        }
+    }
+
+    /// Resetting or sharing the selected page's brightness and contrast, and straightening it.
+    fn page_buttons_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+            return;
+        };
+        let (brightness, contrast) = (self.pages[index].brightness, self.pages[index].contrast);
+        let small = |text: &str| RichText::new(text).size(10.5).color(MUTED);
+        let adjusted = brightness != 0 || contrast != 0;
+        if ui
+            .add_enabled(
+                adjusted,
+                egui::Button::new(small(t("Reset", "Zurücksetzen"))),
+            )
+            .clicked()
+        {
+            self.checkpoint();
+            let page = &mut self.pages[index];
+            (page.brightness, page.contrast, page.texture) = (0, 0, None);
+        }
+        if ui
+            .add_enabled(
+                self.pages.len() > 1,
+                egui::Button::new(small(t("All pages", "Alle Seiten"))),
+            )
+            .on_hover_text(t(
+                "Use this page's brightness and contrast for every page",
+                "Helligkeit und Kontrast dieser Seite für alle Seiten übernehmen",
+            ))
+            .clicked()
+        {
+            self.checkpoint();
+            for page in &mut self.pages {
+                (page.brightness, page.contrast, page.texture) = (brightness, contrast, None);
+            }
+        }
+        if ui
+            .add(egui::Button::new(small(t("Straighten", "Gerade rücken"))))
+            .on_hover_text(t(
+                "Turn a tilted page so its text lines run level",
+                "Schiefe Seite so drehen, dass die Textzeilen waagerecht laufen",
+            ))
+            .clicked()
+        {
+            self.straighten_selected();
+        }
     }
 
     fn filmstrip_ui(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -1957,6 +2300,23 @@ impl ScanApp {
                     .size(10.0)
                     .color(FAINT),
             );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        self.import_job.is_none() && !self.scanning,
+                        egui::Button::new(
+                            RichText::new(t("+ Add files", "+ Dateien hinzufügen")).size(10.5),
+                        ),
+                    )
+                    .on_hover_text(t(
+                        "Add images or PDFs as pages. You can also drop them on the window.",
+                        "Bilder oder PDFs als Seiten hinzufügen. Du kannst sie auch auf das Fenster ziehen.",
+                    ))
+                    .clicked()
+                {
+                    self.add_files_dialog();
+                }
+            });
         });
         if self.pages.is_empty() {
             ui.add_space(12.0);
@@ -1993,8 +2353,8 @@ impl ScanApp {
                                 })
                                 .corner_radius(CornerRadius::same(7))
                                 .inner_margin(Margin::same(4));
-                            let (_, dropped) =
-                                ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                            let (_, dropped) = ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                                ui.vertical(|ui| {
                                     ui.add(
                                         egui::Image::new(&texture)
                                             .fit_to_exact_size(Vec2::new(68.0, 88.0))
@@ -2010,6 +2370,7 @@ impl ScanApp {
                                         .color(if selected { ACCENT } else { MUTED }),
                                     );
                                 });
+                            });
                             if let Some(from) = dropped {
                                 move_to = Some((*from, index));
                             }
@@ -2038,121 +2399,164 @@ impl ScanApp {
 
     fn pages_view(&mut self, ui: &mut egui::Ui, height: f32) {
         ui.horizontal_top(|ui| {
-            let preview_width = 340.0;
+            let preview_width = 360.0;
             let grid_width = (ui.available_width() - preview_width - 14.0).max(320.0);
-            theme::card().show(ui, |ui| {
-                ui.set_width((grid_width - 32.0).max(0.0));
-                ui.set_height((height - 32.0).max(0.0));
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t("All pages", "Alle Seiten"))
-                            .size(15.0)
-                            .strong(),
-                    );
-                    ui.label(
-                        RichText::new(tf!("{} in the stack", "{} im Stapel", self.pages.len()))
-                            .size(11.0)
-                            .color(MUTED),
-                    );
-                });
-                ui.add_space(10.0);
-                if self.pages.is_empty() {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| {
-                        icons::show(ui, Icon::Pages, 42.0, FAINT);
-                        ui.label(
-                            RichText::new(t("No pages yet", "Noch keine Seiten"))
-                                .size(15.0)
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(t(
-                                "Start a scan in the “Scan” section.",
-                                "Starte einen Scan im Bereich „Scannen“.",
-                            ))
-                            .color(MUTED),
-                        );
-                        if ui
-                            .add(theme::primary(t("Go to scan", "Zum Scan")))
-                            .clicked()
-                        {
-                            self.view = View::Scan;
-                        }
-                    });
-                } else {
-                    let mut move_to = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("page-grid")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for index in 0..self.pages.len() {
-                                    let Some(texture) = self.page_texture(ui.ctx(), index) else {
-                                        continue;
-                                    };
-                                    let selected = self.selected_page == Some(index);
-                                    let id = Id::unique(("grid", self.pages[index].id));
-                                    ui.dnd_drag_source(id, index, |ui| {
-                                        let (_, dropped) = ui.dnd_drop_zone::<usize, _>(
-                                            Frame::new()
-                                                .fill(if selected { ACCENT_DARK } else { INPUT })
-                                                .stroke(if selected {
-                                                    Stroke::new(2.0, ACCENT)
-                                                } else {
-                                                    Stroke::new(1.0, BORDER_SOFT)
-                                                })
-                                                .corner_radius(CornerRadius::same(9))
-                                                .inner_margin(Margin::same(7)),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Image::new(&texture)
-                                                        .fit_to_exact_size(Vec2::new(112.0, 146.0))
-                                                        .corner_radius(CornerRadius::same(4)),
-                                                );
-                                                ui.label(
-                                                    RichText::new(tf!(
-                                                        "Page {}",
-                                                        "Seite {}",
-                                                        index + 1
-                                                    ))
-                                                    .size(11.0)
-                                                    .color(if selected { ACCENT } else { MUTED }),
-                                                );
-                                                if self.is_blank(&self.pages[index]) {
-                                                    ui.label(
-                                                        RichText::new(t(
-                                                            "detected as blank",
-                                                            "leer erkannt",
-                                                        ))
-                                                        .size(9.5)
-                                                        .color(YELLOW),
-                                                    );
-                                                }
-                                            },
-                                        );
-                                        if let Some(from) = dropped {
-                                            move_to = Some((*from, index));
-                                        }
-                                        if ui
-                                            .interact(
-                                                ui.min_rect(),
-                                                Id::unique(("grid-select", index)),
-                                                Sense::click(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.selected_page = Some(index);
-                                        }
-                                    });
-                                    ui.add_space(10.0);
+            // Its own top-down area, or the grid takes the whole row and pushes the preview out.
+            ui.allocate_ui_with_layout(
+                Vec2::new(grid_width, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    theme::card().show(ui, |ui| {
+                        ui.set_width((grid_width - 32.0).max(0.0));
+                        ui.set_height((height - 32.0).max(0.0));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t("All pages", "Alle Seiten"))
+                                    .size(15.0)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new(tf!(
+                                    "{} in the stack",
+                                    "{} im Stapel",
+                                    self.pages.len()
+                                ))
+                                .size(11.0)
+                                .color(MUTED),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        if self.pages.is_empty() {
+                            ui.add_space(40.0);
+                            ui.vertical_centered(|ui| {
+                                icons::show(ui, Icon::Pages, 42.0, FAINT);
+                                ui.label(
+                                    RichText::new(t("No pages yet", "Noch keine Seiten"))
+                                        .size(15.0)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(t(
+                                        "Start a scan in the “Scan” section.",
+                                        "Starte einen Scan im Bereich „Scannen“.",
+                                    ))
+                                    .color(MUTED),
+                                );
+                                if ui
+                                    .add(theme::primary(t("Go to scan", "Zum Scan")))
+                                    .clicked()
+                                {
+                                    self.view = View::Scan;
                                 }
                             });
-                        });
-                    if let Some((from, to)) = move_to {
-                        self.move_page(from, to);
-                    }
-                }
-            });
+                        } else {
+                            let mut move_to = None;
+                            egui::ScrollArea::vertical()
+                                .id_salt("page-grid")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    // Rows of as many tiles as fit: a wrapping layout only
+                                    // notices a tile is too wide after placing it.
+                                    let columns = ((ui.available_width() / 142.0) as usize).max(1);
+                                    let indices: Vec<usize> = (0..self.pages.len()).collect();
+                                    for row in indices.chunks(columns) {
+                                        ui.horizontal_top(|ui| {
+                                            for &index in row {
+                                                let Some(texture) =
+                                                    self.page_texture(ui.ctx(), index)
+                                                else {
+                                                    continue;
+                                                };
+                                                let selected = self.selected_page == Some(index);
+                                                let id = Id::unique(("grid", self.pages[index].id));
+                                                ui.dnd_drag_source(id, index, |ui| {
+                                                    let (_, dropped) = ui
+                                                        .dnd_drop_zone::<usize, _>(
+                                                            Frame::new()
+                                                                .fill(if selected {
+                                                                    ACCENT_DARK
+                                                                } else {
+                                                                    INPUT
+                                                                })
+                                                                .stroke(if selected {
+                                                                    Stroke::new(2.0, ACCENT)
+                                                                } else {
+                                                                    Stroke::new(1.0, BORDER_SOFT)
+                                                                })
+                                                                .corner_radius(CornerRadius::same(
+                                                                    9,
+                                                                ))
+                                                                .inner_margin(Margin::same(7)),
+                                                            |ui| {
+                                                                ui.vertical(|ui| {
+                                                                    ui.add(
+                                                                        egui::Image::new(&texture)
+                                                                            .fit_to_exact_size(
+                                                                                Vec2::new(
+                                                                                    112.0, 146.0,
+                                                                                ),
+                                                                            )
+                                                                            .corner_radius(
+                                                                                CornerRadius::same(
+                                                                                    4,
+                                                                                ),
+                                                                            ),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(tf!(
+                                                                            "Page {}",
+                                                                            "Seite {}",
+                                                                            index + 1
+                                                                        ))
+                                                                        .size(11.0)
+                                                                        .color(if selected {
+                                                                            ACCENT
+                                                                        } else {
+                                                                            MUTED
+                                                                        }),
+                                                                    );
+                                                                    if self.is_blank(
+                                                                        &self.pages[index],
+                                                                    ) {
+                                                                        ui.label(
+                                                                            RichText::new(t(
+                                                                                "detected as blank",
+                                                                                "leer erkannt",
+                                                                            ))
+                                                                            .size(9.5)
+                                                                            .color(YELLOW),
+                                                                        );
+                                                                    }
+                                                                });
+                                                            },
+                                                        );
+                                                    if let Some(from) = dropped {
+                                                        move_to = Some((*from, index));
+                                                    }
+                                                    if ui
+                                                        .interact(
+                                                            ui.min_rect(),
+                                                            Id::unique(("grid-select", index)),
+                                                            Sense::click(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.selected_page = Some(index);
+                                                    }
+                                                });
+                                                ui.add_space(10.0);
+                                            }
+                                        });
+                                        ui.add_space(10.0);
+                                    }
+                                });
+                            if let Some((from, to)) = move_to {
+                                self.move_page(from, to);
+                            }
+                        }
+                    })
+                },
+            );
             ui.add_space(14.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(preview_width, height),
@@ -2308,6 +2712,14 @@ impl ScanApp {
                         folder_row(ui, t("Target folder", "Zielordner"), &mut self.target_dir, t("Choose target folder", "Zielordner auswählen"));
                         folder_row(ui, t("Paperless consume", "Paperless-Consume"), &mut self.paperless_dir, t("Choose consume folder", "Consume-Ordner auswählen"));
                         ui.add_space(12.0);
+                        ui.add_space(8.0);
+                        theme::section_title(ui, t("Pages", "Seiten"), Some(t("What happens to pages after scanning and when the PDF is made.", "Was mit Seiten nach dem Scannen und beim Erstellen des PDFs passiert.")));
+                        ui.add_space(10.0);
+                        ui.checkbox(&mut self.config.straighten, t("Straighten tilted pages", "Schiefe Seiten gerade rücken"));
+                        ui.checkbox(&mut self.config.trim_borders, t("Trim the dark border beside the sheet", "Dunklen Rand neben dem Blatt abschneiden"));
+                        ui.checkbox(&mut self.config.split_at_blank, t("Start a new PDF at each blank sheet", "Bei jedem leeren Blatt ein neues PDF beginnen"));
+                        ui.label(RichText::new(t("Put a blank sheet between documents in the stack: each becomes its own PDF. In duplex both sides of the sheet have to be blank.", "Lege ein leeres Blatt zwischen die Dokumente im Stapel: Jedes wird ein eigenes PDF. Bei Duplex müssen beide Seiten des Blatts leer sein.")).size(10.5).color(MUTED));
+                        ui.add_space(6.0);
                         ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically", "Leerseiten automatisch entfernen"));
                         ui.horizontal(|ui| {
                             ui.label(t("Blank up to", "Leer bis"));

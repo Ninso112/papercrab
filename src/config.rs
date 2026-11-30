@@ -10,6 +10,8 @@ use crate::scanner::backend::{device_match_key, OptionOverride};
 pub const APP_NAME: &str = "papercrab";
 pub const DEFAULT_FILENAME_SCHEMA: &str = "scan_%Y-%m-%d_%H%M%S.pdf";
 pub const DEFAULT_OCR_LANGUAGE: &str = "deu";
+/// How many saved PDFs the recent list keeps.
+pub const RECENT_FILES: usize = 5;
 
 /// Ein gespeichertes Geräteprofil.
 /// Gerät wird über Hersteller+Modell wiedererkannt, NICHT über den vollen Gerätenamen.
@@ -70,6 +72,18 @@ pub struct Config {
     /// Leerseiten automatisch entfernen.
     #[serde(default)]
     pub remove_blank_pages: bool,
+    /// Start a new PDF at each blank separator sheet.
+    #[serde(default)]
+    pub split_at_blank: bool,
+    /// Straighten tilted pages after scanning.
+    #[serde(default)]
+    pub straighten: bool,
+    /// Cut off the dark border beside the sheet after scanning.
+    #[serde(default)]
+    pub trim_borders: bool,
+    /// The PDFs saved last, newest first.
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
     /// A page with less ink than this, in percent of its area, counts as blank.
     #[serde(default = "default_blank_threshold")]
     pub blank_threshold_percent: f32,
@@ -116,6 +130,10 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             filename_schema: default_filename_schema(),
             remove_blank_pages: false,
+            split_at_blank: false,
+            straighten: false,
+            trim_borders: false,
+            recent_files: Vec::new(),
             blank_threshold_percent: default_blank_threshold(),
             language: default_language(),
             update_channel: Default::default(),
@@ -168,6 +186,15 @@ impl Config {
         }
         let text = toml::to_string_pretty(self).map_err(|e| ConfigError::Parse(e.to_string()))?;
         std::fs::write(path, text).map_err(|e| ConfigError::Write(e.to_string()))
+    }
+
+    /// Puts `files` at the front of the recent list (each once, the newest few kept).
+    pub fn remember_files(&mut self, files: &[PathBuf]) {
+        for file in files {
+            self.recent_files.retain(|f| f != file);
+            self.recent_files.insert(0, file.clone());
+        }
+        self.recent_files.truncate(RECENT_FILES);
     }
 
     /// Findet ein Profil zu Hersteller+Modell.
@@ -267,5 +294,20 @@ mod tests {
         let name = cfg.filename_for_now();
         assert_eq!(Path::new(&name).components().count(), 1);
         assert!(name.ends_with(".pdf"));
+    }
+
+    #[test]
+    fn recent_files_keep_the_newest_once() {
+        let mut cfg = Config::default();
+        let file = |n: usize| PathBuf::from(format!("/scans/{n}.pdf"));
+        cfg.remember_files(&(0..7).map(file).collect::<Vec<_>>());
+        assert_eq!(cfg.recent_files.len(), RECENT_FILES);
+        assert_eq!(cfg.recent_files[0], file(6));
+        cfg.remember_files(&[file(4)]);
+        assert_eq!(cfg.recent_files[0], file(4));
+        assert_eq!(
+            cfg.recent_files.iter().filter(|f| **f == file(4)).count(),
+            1
+        );
     }
 }

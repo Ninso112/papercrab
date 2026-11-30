@@ -43,6 +43,7 @@ pub fn spawn_scan(
     backend: Arc<dyn ScannerBackend>,
     request: ScanRequest,
     cancel: CancelToken,
+    tidy: crate::image_ops::Tidy,
 ) -> ScanHandle {
     let (events_tx, events_rx) = channel::<ScanEvent>();
     let (result_tx, result_rx) = channel::<ScanOutcome>();
@@ -65,6 +66,7 @@ pub fn spawn_scan(
                         .to_string();
                     match image::open(&path) {
                         Ok(image) => {
+                            let image = tidy.apply(image);
                             let ink = ink_fraction(&image);
                             let dpi = request.resolution.unwrap_or(300);
                             pages.push(ScannedPage { image, ink, dpi });

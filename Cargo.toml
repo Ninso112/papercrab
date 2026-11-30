@@ -13,7 +13,7 @@ exclude = ["/shots", "/checks", "/docs"]
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui = "0.37"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm", "tiff", "bmp"] }
 rfd = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
