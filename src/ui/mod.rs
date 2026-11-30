@@ -1280,6 +1280,16 @@ impl ScanApp {
         }
     }
 
+    /// What a screen reader says for a page's thumbnail.
+    fn page_name(&self, index: usize) -> String {
+        let name = tf!("Page {} of {}", index + 1, self.pages.len());
+        if self.is_blank(&self.pages[index]) {
+            format!("{name}, {}", t("blank"))
+        } else {
+            name
+        }
+    }
+
     fn page_ids(&self) -> Vec<u64> {
         self.pages.iter().map(|page| page.id).collect()
     }
@@ -1753,30 +1763,34 @@ impl ScanApp {
             .default_width(360.0)
             .show(ctx, |ui| {
                 egui::Grid::new("details").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label(t("Title"));
-                    ui.add(egui::TextEdit::singleline(&mut self.doc_title).desired_width(240.0));
+                    let label = ui.label(t("Title"));
+                    ui.add(egui::TextEdit::singleline(&mut self.doc_title).desired_width(240.0))
+                        .labelled_by(label.id);
                     ui.end_row();
-                    ui.label(t("Keywords"));
+                    let label = ui.label(t("Keywords"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.doc_keywords)
                             .desired_width(240.0)
                             .hint_text(t("invoice, 2026")),
-                    );
+                    )
+                    .labelled_by(label.id);
                     ui.end_row();
-                    ui.label(t("Author"));
+                    let label = ui.label(t("Author"));
                     if ui
                         .add(egui::TextEdit::singleline(&mut self.config.pdf_author).desired_width(240.0))
+                        .labelled_by(label.id)
                         .lost_focus()
                     {
                         let _ = self.config.save();
                     }
                     ui.end_row();
-                    ui.label(t("Password"));
+                    let label = ui.label(t("Password"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.doc_password)
                             .password(true)
                             .desired_width(240.0),
-                    );
+                    )
+                    .labelled_by(label.id);
                     ui.end_row();
                 });
                 ui.add_space(6.0);
@@ -1803,10 +1817,14 @@ impl ScanApp {
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         // Editable so it can be selected and copied in parts; changes go nowhere.
-                        ui.add(
-                            egui::TextEdit::multiline(text)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(16),
+                        named(
+                            ui.add(
+                                egui::TextEdit::multiline(text)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(16),
+                            ),
+                            egui::Role::TextInput,
+                            t("Text on this page"),
                         );
                     });
                 });
@@ -2534,14 +2552,16 @@ impl ScanApp {
                     });
 
                     ui.add_space(12.0);
-                    ui.label(RichText::new(t("Resolution")).size(11.0).color(MUTED));
+                    let resolution_label =
+                        ui.label(RichText::new(t("Resolution")).size(11.0).color(MUTED));
                     let resolutions = self
                         .device_options
                         .as_ref()
                         .map(|options| options.resolutions())
                         .unwrap_or_default();
                     if resolutions.is_empty() {
-                        ui.add(egui::Slider::new(&mut self.resolution, 50..=1200).text("dpi"));
+                        ui.add(egui::Slider::new(&mut self.resolution, 50..=1200).text("dpi"))
+                            .labelled_by(resolution_label.id);
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             for resolution in resolutions.iter().take(8) {
@@ -2688,10 +2708,14 @@ impl ScanApp {
                                 {
                                     self.start_copy();
                                 }
-                                ui.add(
-                                    egui::DragValue::new(&mut self.copies)
-                                        .range(1..=99)
-                                        .suffix(t(" ×")),
+                                named(
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.copies)
+                                            .range(1..=99)
+                                            .suffix(t(" ×")),
+                                    ),
+                                    egui::Role::SpinButton,
+                                    t("Copies"),
                                 )
                                 .on_hover_text(t("Copies"));
                             }
@@ -2889,6 +2913,8 @@ impl ScanApp {
     /// drag moves the page, a double click shows the whole page again.
     fn zoom_ui(&mut self, ui: &mut egui::Ui, shown: egui::Rect) {
         let response = ui.interact(shown, Id::unique("preview-zoom"), Sense::click_and_drag());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t("Page preview")));
         if response.double_clicked() {
             self.zoom = Default::default();
             return;
@@ -2961,6 +2987,7 @@ impl ScanApp {
         }
         let drag = ui
             .interact(shown, Id::unique("crop-frame"), Sense::drag())
+            .on_hover_text(t("Drag a frame on the page"))
             .on_hover_cursor(egui::CursorIcon::Crosshair);
         let fraction = |pos: egui::Pos2| {
             [
@@ -3031,10 +3058,14 @@ impl ScanApp {
             (self.pages[index].brightness, self.pages[index].contrast);
         ui.spacing_mut().slider_width = 84.0;
         let small = |text: &str| RichText::new(text).size(10.5).color(MUTED);
-        ui.label(small(t("Brightness")));
-        let b = ui.add(egui::Slider::new(&mut brightness, -100..=100).show_value(false));
-        ui.label(small(t("Contrast")));
-        let c = ui.add(egui::Slider::new(&mut contrast, -100..=100).show_value(false));
+        let label = ui.label(small(t("Brightness")));
+        let b = ui
+            .add(egui::Slider::new(&mut brightness, -100..=100).show_value(false))
+            .labelled_by(label.id);
+        let label = ui.label(small(t("Contrast")));
+        let c = ui
+            .add(egui::Slider::new(&mut contrast, -100..=100).show_value(false))
+            .labelled_by(label.id);
         if b.changed() || c.changed() {
             // One undo step for a whole move of the slider.
             if !self.adjusting {
@@ -3204,14 +3235,21 @@ impl ScanApp {
                             if let Some(from) = dropped {
                                 move_to = Some((*from, index));
                             }
-                            if ui
-                                .interact(
-                                    ui.min_rect(),
-                                    Id::unique(("filmstrip-select", index)),
-                                    Sense::click(),
+                            let label = self.page_name(index);
+                            let tile = ui.interact(
+                                ui.min_rect(),
+                                Id::unique(("filmstrip-select", index)),
+                                Sense::click(),
+                            );
+                            tile.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selected || marked,
+                                    &label,
                                 )
-                                .clicked()
-                            {
+                            });
+                            if tile.clicked() {
                                 select = Some((index, ui.input(|i| i.modifiers)));
                             }
                         });
@@ -3347,14 +3385,21 @@ impl ScanApp {
                                                     if let Some(from) = dropped {
                                                         move_to = Some((*from, index));
                                                     }
-                                                    if ui
-                                                        .interact(
-                                                            ui.min_rect(),
-                                                            Id::unique(("grid-select", index)),
-                                                            Sense::click(),
+                                                    let label = self.page_name(index);
+                                                    let tile = ui.interact(
+                                                        ui.min_rect(),
+                                                        Id::unique(("grid-select", index)),
+                                                        Sense::click(),
+                                                    );
+                                                    tile.widget_info(|| {
+                                                        egui::WidgetInfo::selected(
+                                                            egui::Role::Button,
+                                                            true,
+                                                            selected || marked,
+                                                            &label,
                                                         )
-                                                        .clicked()
-                                                    {
+                                                    });
+                                                    if tile.clicked() {
                                                         let modifiers = ui.input(|i| i.modifiers);
                                                         self.click_page(index, modifiers);
                                                     }
@@ -3441,12 +3486,13 @@ impl ScanApp {
                             Some(t("The device is recognized by vendor and model.")),
                         );
                         ui.add_space(12.0);
-                        ui.label("Name");
+                        let label = ui.label(t("Name"));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.profile_name)
                                 .desired_width(f32::INFINITY)
                                 .hint_text(t("e.g. Brother – Feeder – 300 dpi Grayscale")),
-                        );
+                        )
+                        .labelled_by(label.id);
                         ui.add_space(14.0);
                         if let Some(device) = self.current_device() {
                             theme::soft_card().show(ui, |ui| {
@@ -3535,8 +3581,9 @@ impl ScanApp {
                         ui.add_space(14.0);
                         ui.checkbox(&mut self.ocr_enabled, t("Enable OCR (searchable PDF)"));
                         ui.horizontal(|ui| {
-                            ui.label(t("Language"));
-                            ui.add(egui::TextEdit::singleline(&mut self.ocr_language).desired_width(90.0).hint_text("deu"));
+                            let label = ui.label(t("Language"));
+                            ui.add(egui::TextEdit::singleline(&mut self.ocr_language).desired_width(90.0).hint_text("deu"))
+                                .labelled_by(label.id);
                         });
                         ui.label(RichText::new(t("Tesseract language code, e.g. eng or eng+deu.")).size(10.5).color(MUTED));
                         ui.add_enabled(self.ocr_enabled, egui::Checkbox::new(&mut self.config.rotate_pages, t("Turn pages the right way up")))
@@ -3579,12 +3626,13 @@ impl ScanApp {
                             });
                         }
                         ui.add_space(10.0);
-                        ui.label(t("File name pattern"));
+                        let label = ui.label(t("File name pattern"));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filename_schema)
                                 .desired_width(f32::INFINITY)
                                 .hint_text("scan_%Y-%m-%d_%H%M%S.pdf"),
-                        );
+                        )
+                        .labelled_by(label.id);
                         ui.add_space(12.0);
                         folder_row(ui, t("Target folder"), &mut self.target_dir, t("Choose target folder"));
                         folder_row(ui, t("Paperless consume"), &mut self.paperless_dir, t("Choose consume folder"));
@@ -3599,13 +3647,14 @@ impl ScanApp {
                         ui.add_space(6.0);
                         ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically"));
                         ui.horizontal(|ui| {
-                            ui.label(t("Blank up to"));
+                            let label = ui.label(t("Blank up to"));
                             ui.add(
                                 egui::Slider::new(&mut self.config.blank_threshold_percent, 0.005..=1.0)
                                     .logarithmic(true)
                                     .fixed_decimals(3)
                                     .suffix(" %"),
-                            );
+                            )
+                            .labelled_by(label.id);
                         });
                         ui.label(RichText::new(t("Share of a page that may be dark and still count as blank. Raise it if blank pages with shadows or show-through are kept, lower it if pages with little text are dropped.")).size(10.5).color(MUTED));
                         ui.add_space(14.0);
@@ -3686,14 +3735,16 @@ impl ScanApp {
                             .color(MUTED),
                         );
                         ui.add_space(8.0);
-                        ui.label(RichText::new(t("Add a network scanner by its address")).size(11.5));
+                        let address_label = ui.label(RichText::new(t("Add a network scanner by its address")).size(11.5));
                         let mut changed = false;
                         ui.horizontal(|ui| {
-                            let field = ui.add(
-                                egui::TextEdit::singleline(&mut self.new_address)
-                                    .desired_width((ui.available_width() - 70.0).max(80.0))
-                                    .hint_text("192.168.1.20"),
-                            );
+                            let field = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.new_address)
+                                        .desired_width((ui.available_width() - 70.0).max(80.0))
+                                        .hint_text("192.168.1.20"),
+                                )
+                                .labelled_by(address_label.id);
                             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if ui.button(t("Add")).clicked() || enter {
                                 match crate::scanner::escl::normalize_address(&self.new_address) {
@@ -3974,7 +4025,13 @@ impl ScanApp {
                             .override_value(&option.name)
                             .map(|value| value.eq_ignore_ascii_case(on))
                             .unwrap_or(*current);
-                        if ui.checkbox(&mut enabled, "").changed() {
+                        if named(
+                            ui.checkbox(&mut enabled, ""),
+                            egui::Role::CheckBox,
+                            &option.name,
+                        )
+                        .changed()
+                        {
                             self.set_override(
                                 &option.name,
                                 if enabled { on.clone() } else { off.clone() },
@@ -4002,7 +4059,7 @@ impl ScanApp {
                         let slider = egui::Slider::new(&mut value, *min..=*max)
                             .step_by(step.unwrap_or(if *integer { 1.0 } else { 0.1 }))
                             .text(value_text);
-                        if ui.add(slider).changed() {
+                        if named(ui.add(slider), egui::Role::Slider, &option.name).changed() {
                             self.set_override(&option.name, format_value(value, *integer));
                         }
                     }
@@ -4011,9 +4068,12 @@ impl ScanApp {
                             .override_value(&option.name)
                             .or_else(|| current.clone())
                             .unwrap_or_default();
-                        if ui
-                            .add(egui::TextEdit::singleline(&mut value).desired_width(360.0))
-                            .changed()
+                        if named(
+                            ui.add(egui::TextEdit::singleline(&mut value).desired_width(360.0)),
+                            egui::Role::TextInput,
+                            &option.name,
+                        )
+                        .changed()
                         {
                             self.set_override(&option.name, value);
                         }
@@ -4036,9 +4096,13 @@ impl ScanApp {
             egui::ScrollArea::vertical()
                 .max_height(220.0)
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut options.raw.clone())
-                            .font(egui::TextStyle::Monospace),
+                    named(
+                        ui.add(
+                            egui::TextEdit::multiline(&mut options.raw.clone())
+                                .font(egui::TextStyle::Monospace),
+                        ),
+                        egui::Role::TextInput,
+                        t("Raw options from the scanner"),
                     );
                 });
         });
@@ -4158,6 +4222,7 @@ fn paint_background(ui: &mut egui::Ui) {
 
 fn nav_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, mut click: impl FnMut()) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(196.0, 40.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let fill = if selected {
         ACCENT_DARK
@@ -4197,6 +4262,13 @@ fn nav_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool, mut cl
     if response.clicked() {
         click();
     }
+}
+
+/// Names a control for screen readers where no visible label is tied to it.
+fn named(response: egui::Response, kind: egui::Role, label: &str) -> egui::Response {
+    let enabled = response.enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, enabled, label));
+    response
 }
 
 /// Kleiner Knopf mit gezeichnetem Icon (die Schrift hat keine Pfeil-/Papierkorb-Zeichen).
@@ -4431,4 +4503,108 @@ fn dynimage_to_colorimage(image: &image::DynamicImage) -> egui::ColorImage {
         })
         .collect();
     egui::ColorImage::new(size, pixels)
+}
+
+#[cfg(test)]
+mod accessibility {
+    use super::*;
+    use egui::accesskit::{Action, Role};
+
+    /// Runs the whole app without a window, in each section with pages in the stack, and
+    /// lists every control a screen reader would find without a name.
+    fn unnamed_controls() -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        // A screenshot path keeps the app off the network and the session on disk.
+        let mut app = ScanApp::new(&cc, Some(PathBuf::from("/nonexistent/papercrab-test.png")));
+        let page = |gray: u8| ScannedPage {
+            image: image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(
+                60,
+                80,
+                image::Luma([gray]),
+            )),
+            ink: 0.1,
+            dpi: 100,
+        };
+        app.on_scan_finished(PendingScan::None, vec![page(30), page(250)]);
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut unnamed = Vec::new();
+        for view in [View::Scan, View::Pages, View::Profiles, View::Settings] {
+            app.view = view;
+            // A couple of frames: layouts settle in the second.
+            let mut output = None;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(input(), |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                // No graphics card to upload textures to.
+                out.textures_delta.clear();
+                output = Some(out);
+            }
+            let update = output
+                .and_then(|o| o.platform_output.accesskit_update)
+                .expect("the app hands screen readers its controls");
+            let text_of = |id: &egui::accesskit::NodeId| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(other, _)| other == id)
+                    .and_then(|(_, n)| n.label().or(n.value()))
+                    .is_some_and(|text| !text.trim().is_empty())
+            };
+            for (_, node) in &update.nodes {
+                // A field's content is no name: "deu" doesn't say it is the OCR language.
+                // A visible label tied to it (labelled_by) is.
+                let named = node.label().is_some_and(|l| !l.trim().is_empty())
+                    || node.labelled_by().iter().any(text_of)
+                    || (node.role() != Role::TextInput
+                        && node.value().is_some_and(|v| !v.trim().is_empty()));
+                // Scroll bars are named by what they scroll.
+                let control = (node.supports_action(Action::Click)
+                    || matches!(
+                        node.role(),
+                        Role::Button
+                            | Role::TextInput
+                            | Role::Slider
+                            | Role::SpinButton
+                            | Role::CheckBox
+                    ))
+                    && node.role() != Role::ScrollBar;
+                if control && !named {
+                    let at = node
+                        .bounds()
+                        .map(|b| {
+                            format!(
+                                " at {:.0},{:.0} {:.0}×{:.0}",
+                                b.x0,
+                                b.y0,
+                                b.x1 - b.x0,
+                                b.y1 - b.y0
+                            )
+                        })
+                        .unwrap_or_default();
+                    unnamed.push(format!("{view:?}: {:?}{at}", node.role()));
+                }
+            }
+        }
+        unnamed.sort();
+        unnamed.dedup();
+        unnamed
+    }
+
+    #[test]
+    fn every_control_has_a_name() {
+        let unnamed = unnamed_controls();
+        assert!(
+            unnamed.is_empty(),
+            "controls without a name:\n{}",
+            unnamed.join("\n")
+        );
+    }
 }

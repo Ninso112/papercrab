@@ -11,7 +11,7 @@ categories = ["multimedia::images", "gui"]
 exclude = ["/shots", "/checks", "/docs"]
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm", "tiff", "bmp"] }
 rfd = "0.16"
