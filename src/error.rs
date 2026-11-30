@@ -5,53 +5,44 @@ use thiserror::Error;
 /// Fehler beim Scannen / Gerätezugriff.
 #[derive(Debug, Error)]
 pub enum ScanError {
-    #[error("{}{}", crate::i18n::t("Scanner not found: ", "Scanner nicht gefunden: "), .0)]
+    #[error("{}{}", crate::i18n::t("Scanner not found: "), .0)]
     DeviceNotFound(String),
 
-    #[error(
-        "{}",
-        crate::i18n::t(
-            "Feeder empty – no pages in the document feeder",
-            "Einzug leer – keine Seiten im Automatikzuführer"
-        )
-    )]
+    #[error("{}", crate::i18n::t("Feeder empty – no pages in the document feeder"))]
     EmptyFeeder,
 
-    #[error(
-        "{}",
-        crate::i18n::t("Paper jam in the feeder", "Papierstau im Einzug")
-    )]
+    #[error("{}", crate::i18n::t("Paper jam in the feeder"))]
     PaperJam,
 
-    #[error("{}", crate::i18n::t("Scan cancelled", "Scan abgebrochen"))]
+    #[error("{}", crate::i18n::t("Scan cancelled"))]
     Cancelled,
 
-    #[error("{}{}", crate::i18n::t("Device busy or unreachable: ", "Gerät belegt oder nicht erreichbar: "), .0)]
+    #[error("{}{}", crate::i18n::t("Device busy or unreachable: "), .0)]
     DeviceBusy(String),
 
-    #[error("{}{}", crate::i18n::t("Scanner error: ", "Scannerfehler: "), .0)]
+    #[error("{}{}", crate::i18n::t("Scanner error: "), .0)]
     Scanner(String),
 
-    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", "Programm '{}' nicht gefunden. Bitte installieren (Paket {}).", .0, .1))]
+    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", .0, .1))]
     ToolMissing(String, String),
 
-    #[error("{}{}", crate::i18n::t("I/O error: ", "Ein-/Ausgabefehler: "), .0)]
+    #[error("{}{}", crate::i18n::t("I/O error: "), .0)]
     Io(#[from] std::io::Error),
 }
 
 /// Fehler beim PDF-Erstellen.
 #[derive(Debug, Error)]
 pub enum PdfError {
-    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", "Programm '{}' nicht gefunden. Bitte installieren (Paket {}).", .0, .1))]
+    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", .0, .1))]
     ToolMissing(String, String),
 
-    #[error("{}{}", crate::i18n::t("ocrmypdf error: ", "ocrmypdf-Fehler: "), .0)]
+    #[error("{}{}", crate::i18n::t("ocrmypdf error: "), .0)]
     OcrMyPdf(String),
 
-    #[error("{}", crate::i18n::t("No pages to save", "Keine Seiten zum Speichern"))]
+    #[error("{}", crate::i18n::t("No pages to save"))]
     NoPages,
 
-    #[error("{}{}", crate::i18n::t("I/O error: ", "Ein-/Ausgabefehler: "), .0)]
+    #[error("{}{}", crate::i18n::t("I/O error: "), .0)]
     Io(#[from] std::io::Error),
 
     #[error("{0}")]
@@ -61,13 +52,13 @@ pub enum PdfError {
 /// Konfigurationsfehler.
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("{}{}", crate::i18n::t("Could not read config: ", "Konnte Config nicht lesen: "), .0)]
+    #[error("{}{}", crate::i18n::t("Could not read config: "), .0)]
     Read(String),
 
-    #[error("{}{}", crate::i18n::t("Could not write config: ", "Konnte Config nicht schreiben: "), .0)]
+    #[error("{}{}", crate::i18n::t("Could not write config: "), .0)]
     Write(String),
 
-    #[error("{}{}", crate::i18n::t("Invalid config syntax: ", "Config-Syntax ungültig: "), .0)]
+    #[error("{}{}", crate::i18n::t("Invalid config syntax: "), .0)]
     Parse(String),
 }
 

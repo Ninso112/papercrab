@@ -55,11 +55,10 @@ fn pdf_pages(pdf: &Path, dpi: u32) -> Result<Vec<image::DynamicImage>, String> {
             .arg(dir.join("page"))
             .output()
             .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => crate::i18n::t(
-                    "Adding PDFs needs pdftoppm (package poppler or poppler-utils).",
-                    "Zum Hinzufügen von PDFs wird pdftoppm gebraucht (Paket poppler oder poppler-utils).",
-                )
-                .to_string(),
+                std::io::ErrorKind::NotFound => {
+                    crate::i18n::t("Adding PDFs needs pdftoppm (package poppler or poppler-utils).")
+                        .to_string()
+                }
                 _ => e.to_string(),
             })?;
         if !out.status.success() {

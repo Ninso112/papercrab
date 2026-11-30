@@ -41,9 +41,9 @@ enum DuplexMode {
 impl DuplexMode {
     fn label(self) -> &'static str {
         match self {
-            Self::Off => t("Single-sided", "Einseitig"),
-            Self::Real => t("Device", "Gerät"),
-            Self::TwoPass => t("2 passes", "2 Durchgänge"),
+            Self::Off => t("Single-sided"),
+            Self::Real => t("Device"),
+            Self::TwoPass => t("2 passes"),
         }
     }
 }
@@ -67,31 +67,19 @@ enum View {
 impl View {
     fn title(self) -> &'static str {
         match self {
-            Self::Scan => t("Capture a new stack", "Neuen Stapel erfassen"),
-            Self::Pages => t("Review and arrange pages", "Seiten prüfen und ordnen"),
-            Self::Profiles => t("Scan profiles", "Scan-Profile"),
-            Self::Settings => t("Settings", "Einstellungen"),
+            Self::Scan => t("Capture a new stack"),
+            Self::Pages => t("Review and arrange pages"),
+            Self::Profiles => t("Scan profiles"),
+            Self::Settings => t("Settings"),
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::Scan => t(
-                "Pick a scanner, load the stack and go.",
-                "Scanner wählen, Stapel einlegen und loslegen.",
-            ),
-            Self::Pages => t(
-                "Rotate, delete or reorder by drag & drop.",
-                "Drehen, löschen oder per Drag & Drop neu sortieren.",
-            ),
-            Self::Profiles => t(
-                "Save favourite setups and reuse them.",
-                "Lieblings-Setups speichern und wieder verwenden.",
-            ),
-            Self::Settings => t(
-                "PDF, OCR, Paperless, language and advanced scanner options.",
-                "PDF, OCR, Paperless und erweiterte Scanner-Optionen.",
-            ),
+            Self::Scan => t("Pick a scanner, load the stack and go."),
+            Self::Pages => t("Rotate, delete or reorder by drag & drop."),
+            Self::Profiles => t("Save favourite setups and reuse them."),
+            Self::Settings => t("PDF, OCR, Paperless, language and advanced scanner options."),
         }
     }
 }
@@ -268,7 +256,7 @@ impl ScanApp {
             scan: None,
             pending_scan: PendingScan::None,
             cancel: CancelToken::new(),
-            status: t("Ready", "Bereit").into(),
+            status: t("Ready").into(),
             error: config_error,
             scanning: false,
             progress_pages: 0,
@@ -334,13 +322,7 @@ impl ScanApp {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.update_job = None;
-                self.update = UpdateState::Failed(
-                    t(
-                        "The update ended unexpectedly.",
-                        "Das Update wurde unerwartet beendet.",
-                    )
-                    .into(),
-                );
+                self.update = UpdateState::Failed(t("The update ended unexpectedly.").into());
             }
         }
     }
@@ -370,7 +352,7 @@ impl ScanApp {
         }
         let backend = self.backend.clone();
         self.loader = Some(spawn_job(move || Loaded::Devices(backend.list_devices())));
-        self.status = t("Searching for scanners…", "Suche Scanner…").into();
+        self.status = t("Searching for scanners…").into();
     }
 
     fn poll_loader(&mut self) {
@@ -416,24 +398,17 @@ impl ScanApp {
                     .or_else(|| self.devices.first())
                     .map(|d| d.name.clone());
                 if self.devices.is_empty() {
-                    self.status = t(
-                        "No scanner found. Switch the device on and search again.",
-                        "Kein Scanner gefunden. Gerät einschalten und erneut suchen.",
-                    )
-                    .into();
+                    self.status =
+                        t("No scanner found. Switch the device on and search again.").into();
                     self.device_options = None;
                 } else {
-                    self.status = tf!(
-                        "{} scanner(s) found.",
-                        "{} Scanner gefunden.",
-                        self.devices.len()
-                    );
+                    self.status = tf!("{} scanner(s) found.", self.devices.len());
                     self.refresh_options();
                 }
             }
             Err(e) => {
                 self.error = Some(e.to_string());
-                self.status = t("Scanner search failed", "Scannersuche fehlgeschlagen").into();
+                self.status = t("Scanner search failed").into();
                 self.devices.clear();
                 self.selected_device = None;
                 self.device_options = None;
@@ -459,17 +434,13 @@ impl ScanApp {
             let result = backend.query_options(&device);
             Loaded::Options(device.name, result)
         }));
-        self.status = t(
-            "Reading scanner options…",
-            "Scanner-Optionen werden gelesen…",
-        )
-        .into();
+        self.status = t("Reading scanner options…").into();
     }
 
     fn on_options_loaded(&mut self, result: Result<DeviceOptions, crate::error::ScanError>) {
         match result {
             Ok(options) => {
-                self.status = t("Ready", "Bereit").into();
+                self.status = t("Ready").into();
                 let preferred = if options.has_duplex_source() {
                     SourceKind::AdfDuplex
                 } else if options.has_adf() {
@@ -507,11 +478,7 @@ impl ScanApp {
             Err(e) => {
                 self.pending_profile = None;
                 self.error = Some(e.to_string());
-                self.status = t(
-                    "Scanner options unreadable",
-                    "Scanner-Optionen nicht lesbar",
-                )
-                .into();
+                self.status = t("Scanner options unreadable").into();
             }
         }
     }
@@ -532,7 +499,6 @@ impl ScanApp {
             None => {
                 self.error = Some(tf!(
                     "Device of profile “{}” is not connected – values applied to the current device.",
-                    "Gerät von Profil „{}“ nicht angeschlossen – Werte auf das aktuelle Gerät übernommen.",
                     profile.name
                 ));
                 self.apply_profile_values(profile);
@@ -578,7 +544,7 @@ impl ScanApp {
             .collect();
         self.profile_name = profile.name.clone();
         self.make_default = self.config.default_profile.as_deref() == Some(profile.name.as_str());
-        self.status = tf!("Profile “{}” loaded.", "Profil „{}“ geladen.", profile.name);
+        self.status = tf!("Profile “{}” loaded.", profile.name);
     }
 
     fn source_option_name(&self) -> Option<String> {
@@ -700,19 +666,14 @@ impl ScanApp {
             return;
         }
         if self.loader.is_some() {
-            self.error = Some(
-                t(
-                    "Please wait a moment: the scanner is still being queried.",
-                    "Bitte kurz warten: Der Scanner wird noch abgefragt.",
-                )
-                .into(),
-            );
+            self.error =
+                Some(t("Please wait a moment: the scanner is still being queried.").into());
             return;
         }
         self.error = None;
         self.pending_scan = kind;
         let Some(request) = self.build_request(kind) else {
-            self.error = Some(t("No scanner selected.", "Kein Scanner ausgewählt.").into());
+            self.error = Some(t("No scanner selected.").into());
             return;
         };
         self.cancel = CancelToken::new();
@@ -725,13 +686,9 @@ impl ScanApp {
         self.scanning = true;
         self.progress_pages = 0;
         self.status = match kind {
-            PendingScan::Fronts | PendingScan::None => {
-                t("Opening scanner…", "Scanner wird geöffnet…").into()
-            }
-            PendingScan::Backs => t("Scanning back sides…", "Rückseiten werden gescannt…").into(),
-            PendingScan::MorePage => {
-                t("Scanning another page…", "Weitere Seite wird gescannt…").into()
-            }
+            PendingScan::Fronts | PendingScan::None => t("Opening scanner…").into(),
+            PendingScan::Backs => t("Scanning back sides…").into(),
+            PendingScan::MorePage => t("Scanning another page…").into(),
         };
     }
 
@@ -739,7 +696,7 @@ impl ScanApp {
         if let Some(handle) = &self.scan {
             handle.cancel.cancel();
         }
-        self.status = t("Cancelling scan…", "Scan wird abgebrochen…").into();
+        self.status = t("Cancelling scan…").into();
     }
 
     fn poll_scan(&mut self) {
@@ -761,7 +718,6 @@ impl ScanApp {
                         if !unreadable.is_empty() {
                             self.error = Some(tf!(
                                 "{} page(s) could not be read: {}",
-                                "{} Seite(n) konnten nicht gelesen werden: {}",
                                 unreadable.len(),
                                 unreadable.join("; ")
                             ));
@@ -770,9 +726,9 @@ impl ScanApp {
                     ScanOutcome::Err(error) => {
                         if !matches!(error, crate::error::ScanError::Cancelled) {
                             self.error = Some(error.to_string());
-                            self.status = t("Scan failed", "Scan fehlgeschlagen").into();
+                            self.status = t("Scan failed").into();
                         } else {
-                            self.status = t("Scan cancelled", "Scan abgebrochen").into();
+                            self.status = t("Scan cancelled").into();
                         }
                     }
                 }
@@ -780,14 +736,8 @@ impl ScanApp {
             Err(TryRecvError::Empty) => self.scan = Some(handle),
             Err(TryRecvError::Disconnected) => {
                 self.scanning = false;
-                self.error = Some(
-                    t(
-                        "The scan thread ended unexpectedly.",
-                        "Der Scan-Thread hat unerwartet geendet.",
-                    )
-                    .into(),
-                );
-                self.status = t("Scan failed", "Scan fehlgeschlagen").into();
+                self.error = Some(t("The scan thread ended unexpectedly.").into());
+                self.status = t("Scan failed").into();
             }
         }
     }
@@ -797,7 +747,7 @@ impl ScanApp {
             ScanEvent::Progress(text) => self.status = text,
             ScanEvent::Page { index, .. } => {
                 self.progress_pages = index + 1;
-                self.status = tf!("Page {} scanned…", "Seite {} gescannt…", index + 1);
+                self.status = tf!("Page {} scanned…", index + 1);
             }
         }
     }
@@ -825,14 +775,8 @@ impl ScanApp {
             self.checkpoint();
         }
         if new_pages.is_empty() {
-            self.error = Some(
-                t(
-                    "No readable pages were produced.",
-                    "Es wurden keine lesbaren Seiten erzeugt.",
-                )
-                .into(),
-            );
-            self.status = t("No pages", "Keine Seiten").into();
+            self.error = Some(t("No readable pages were produced.").into());
+            self.status = t("No pages").into();
             return;
         }
         match kind {
@@ -850,15 +794,10 @@ impl ScanApp {
                 self.pages = rest;
                 self.selected_page = Some(first);
                 self.status = if front_count == back_count {
-                    tf!(
-                        "Duplex interleaved: {} pages.",
-                        "Duplex verzahnt: {} Seiten.",
-                        self.pages.len()
-                    )
+                    tf!("Duplex interleaved: {} pages.", self.pages.len())
                 } else {
                     tf!(
                         "Duplex interleaved: {} pages. Note: {} fronts and {} backs.",
-                        "Duplex verzahnt: {} Seiten. Achtung: {} Vorder- und {} Rückseiten.",
                         self.pages.len(),
                         front_count,
                         back_count
@@ -870,29 +809,17 @@ impl ScanApp {
                     self.pending_fronts = new_pages.iter().map(|page| page.id).collect();
                     self.selected_page = Some(self.pages.len());
                     self.pages.append(&mut new_pages);
-                    self.status = t(
-                        "Fronts done. Flip the stack and scan the back sides.",
-                        "Vorderseiten fertig. Stapel umdrehen und Rückseiten scannen.",
-                    )
-                    .into();
+                    self.status = t("Fronts done. Flip the stack and scan the back sides.").into();
                 } else {
                     self.pages.append(&mut new_pages);
                     self.selected_page.get_or_insert(0);
-                    self.status = tf!(
-                        "{} page(s) in the stack.",
-                        "{} Seite(n) im Stapel.",
-                        self.pages.len()
-                    );
+                    self.status = tf!("{} page(s) in the stack.", self.pages.len());
                 }
             }
             PendingScan::MorePage | PendingScan::None => {
                 self.pages.append(&mut new_pages);
                 self.selected_page.get_or_insert(0);
-                self.status = tf!(
-                    "{} page(s) in the stack.",
-                    "{} Seite(n) im Stapel.",
-                    self.pages.len()
-                );
+                self.status = tf!("{} page(s) in the stack.", self.pages.len());
             }
         }
     }
@@ -931,7 +858,7 @@ impl ScanApp {
         if let Some(snapshot) = self.undo.pop() {
             self.redo.push(self.snapshot());
             self.restore(snapshot);
-            self.status = t("Undone.", "Rückgängig gemacht.").into();
+            self.status = t("Undone.").into();
         }
     }
 
@@ -942,7 +869,7 @@ impl ScanApp {
         if let Some(snapshot) = self.redo.pop() {
             self.undo.push(self.snapshot());
             self.restore(snapshot);
-            self.status = t("Redone.", "Wiederhergestellt.").into();
+            self.status = t("Redone.").into();
         }
     }
 
@@ -1021,11 +948,7 @@ impl ScanApp {
     /// sheets), without blank pages if those are to be removed.
     fn pdf_documents(&self) -> Result<Vec<Vec<PdfPage>>, String> {
         if self.pages.is_empty() {
-            return Err(t(
-                "Scan at least one page first.",
-                "Zuerst mindestens eine Seite scannen.",
-            )
-            .into());
+            return Err(t("Scan at least one page first.").into());
         }
         let blank: Vec<bool> = self.pages.iter().map(|page| self.is_blank(page)).collect();
         let documents = if self.config.split_at_blank {
@@ -1049,11 +972,7 @@ impl ScanApp {
             .filter(|pages| !pages.is_empty())
             .collect();
         if documents.is_empty() {
-            return Err(t(
-                "No pages left after the blank-page filter.",
-                "Nach dem Leerseiten-Filter sind keine Seiten übrig.",
-            )
-            .into());
+            return Err(t("No pages left after the blank-page filter.").into());
         }
         Ok(documents)
     }
@@ -1073,13 +992,9 @@ impl ScanApp {
             .temp_root
             .join(format!("pdf-{}", chrono::Utc::now().timestamp_millis()));
         self.status = if options.ocr_enabled {
-            t(
-                "Creating PDF, running text recognition…",
-                "PDF wird erstellt, Texterkennung läuft…",
-            )
-            .into()
+            t("Creating PDF, running text recognition…").into()
         } else {
-            t("Creating PDF…", "PDF wird erstellt…").into()
+            t("Creating PDF…").into()
         };
         self.pdf_job = Some(spawn_job(move || {
             let result = (|| {
@@ -1113,24 +1028,19 @@ impl ScanApp {
                 }
                 let message = match (&delivery, files.as_slice()) {
                     (Delivery::File(_), [file]) => {
-                        tf!("PDF saved: {}", "PDF gespeichert: {}", file.display())
+                        tf!("PDF saved: {}", file.display())
                     }
                     (Delivery::File(_), files) => tf!(
                         "{} PDFs saved, the first: {}",
-                        "{} PDFs gespeichert, das erste: {}",
                         files.len(),
                         files[0].display()
                     ),
-                    (Delivery::Paperless(_), [file]) => tf!(
-                        "Sent to Paperless: {}",
-                        "An Paperless gesendet: {}",
-                        file.display()
-                    ),
-                    (Delivery::Paperless(_), files) => tf!(
-                        "{} PDFs sent to Paperless.",
-                        "{} PDFs an Paperless gesendet.",
-                        files.len()
-                    ),
+                    (Delivery::Paperless(_), [file]) => {
+                        tf!("Sent to Paperless: {}", file.display())
+                    }
+                    (Delivery::Paperless(_), files) => {
+                        tf!("{} PDFs sent to Paperless.", files.len())
+                    }
                 };
                 Ok((message, files))
             })();
@@ -1155,18 +1065,12 @@ impl ScanApp {
             Ok(Err(error)) => {
                 self.pdf_job = None;
                 self.error = Some(error);
-                self.status = t("PDF failed", "PDF fehlgeschlagen").into();
+                self.status = t("PDF failed").into();
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.pdf_job = None;
-                self.error = Some(
-                    t(
-                        "PDF creation ended unexpectedly.",
-                        "PDF-Erstellung unerwartet beendet.",
-                    )
-                    .into(),
-                );
+                self.error = Some(t("PDF creation ended unexpectedly.").into());
             }
         }
     }
@@ -1194,7 +1098,7 @@ impl ScanApp {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let Some(mut output) = rfd::FileDialog::new()
-            .set_title(t("Save PDF", "PDF speichern"))
+            .set_title(t("Save PDF"))
             .set_directory(&dir)
             .set_file_name(&suggested)
             .add_filter("PDF", &["pdf"])
@@ -1214,13 +1118,7 @@ impl ScanApp {
             return;
         }
         let Some(consume) = self.paperless_dir.clone() else {
-            self.error = Some(
-                t(
-                    "No Paperless consume folder set.",
-                    "Kein Paperless-Consume-Ordner eingestellt.",
-                )
-                .into(),
-            );
+            self.error = Some(t("No Paperless consume folder set.").into());
             return;
         };
         let suggested = self.config.filename_for_now();
@@ -1230,11 +1128,8 @@ impl ScanApp {
     /// Asks for image or PDF files and adds their pages to the stack.
     fn add_files_dialog(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title(t("Add pages from files", "Seiten aus Dateien hinzufügen"))
-            .add_filter(
-                t("Images and PDFs", "Bilder und PDFs"),
-                crate::import::EXTENSIONS,
-            );
+            .set_title(t("Add pages from files"))
+            .add_filter(t("Images and PDFs"), crate::import::EXTENSIONS);
         if let Some(dir) = &self.target_dir {
             dialog = dialog.set_directory(dir);
         }
@@ -1250,11 +1145,7 @@ impl ScanApp {
         }
         files.sort();
         self.error = None;
-        self.status = tf!(
-            "Reading {} file(s)…",
-            "{} Datei(en) werden gelesen…",
-            files.len()
-        );
+        self.status = tf!("Reading {} file(s)…", files.len());
         let dpi = self.resolution;
         self.import_job = Some(spawn_job(move || crate::import::load(&files, dpi)));
     }
@@ -1269,12 +1160,11 @@ impl ScanApp {
                 if !pages.is_empty() {
                     self.on_scan_finished(PendingScan::None, pages);
                 } else {
-                    self.status = t("No pages added.", "Keine Seiten hinzugefügt.").into();
+                    self.status = t("No pages added.").into();
                 }
                 if !failed.is_empty() {
                     self.error = Some(tf!(
                         "{} file(s) could not be read: {}",
-                        "{} Datei(en) konnten nicht gelesen werden: {}",
                         failed.len(),
                         failed.join("; ")
                     ));
@@ -1292,7 +1182,7 @@ impl ScanApp {
         };
         let skew = crate::image_ops::skew_degrees(&self.pages[index].image);
         if skew == 0.0 {
-            self.status = t("The page is straight.", "Die Seite ist gerade.").into();
+            self.status = t("The page is straight.").into();
             return;
         }
         self.checkpoint();
@@ -1300,11 +1190,7 @@ impl ScanApp {
         page.image = Arc::new(crate::image_ops::rotate(&page.image, -skew));
         page.ink = crate::scanner::blank::ink_fraction(&page.image);
         page.texture = None;
-        self.status = tf!(
-            "Straightened by {}°.",
-            "Um {}° gerade gerückt.",
-            format!("{:.1}", skew.abs())
-        );
+        self.status = tf!("Straightened by {}°.", format!("{:.1}", skew.abs()));
     }
 
     fn sync_config(&mut self) {
@@ -1319,20 +1205,14 @@ impl ScanApp {
     fn save_settings(&mut self) {
         self.sync_config();
         match self.config.save() {
-            Ok(()) => self.status = t("Settings saved.", "Einstellungen gespeichert.").into(),
+            Ok(()) => self.status = t("Settings saved.").into(),
             Err(error) => self.error = Some(error.to_string()),
         }
     }
 
     fn save_profile(&mut self) {
         let Some(device) = self.current_device().cloned() else {
-            self.error = Some(
-                t(
-                    "No scanner selected for a profile.",
-                    "Kein Scanner für ein Profil ausgewählt.",
-                )
-                .into(),
-            );
+            self.error = Some(t("No scanner selected for a profile.").into());
             return;
         };
         let name = if self.profile_name.trim().is_empty() {
@@ -1381,7 +1261,7 @@ impl ScanApp {
         match self.config.save() {
             Ok(()) => {
                 self.profile_name = name.clone();
-                self.status = tf!("Profile “{}” saved.", "Profil „{}“ gespeichert.", name);
+                self.status = tf!("Profile “{}” saved.", name);
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -1399,7 +1279,7 @@ impl ScanApp {
         self.profile_name.clear();
         self.make_default = false;
         match self.config.save() {
-            Ok(()) => self.status = t("Profile deleted.", "Profil gelöscht.").into(),
+            Ok(()) => self.status = t("Profile deleted.").into(),
             Err(error) => self.error = Some(error.to_string()),
         }
     }
@@ -1603,32 +1483,21 @@ impl ScanApp {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Papercrab").size(19.0).strong());
                 ui.label(
-                    RichText::new(t(
-                        "Documents, captured cleanly.",
-                        "Dokumente, sauber erfasst.",
-                    ))
-                    .size(10.5)
-                    .color(MUTED),
+                    RichText::new(t("Documents, captured cleanly."))
+                        .size(10.5)
+                        .color(MUTED),
                 );
             });
         });
         ui.add_space(26.0);
-        ui.label(
-            RichText::new(t("WORKSPACE", "ARBEITSBEREICH"))
-                .size(9.5)
-                .color(FAINT),
-        );
+        ui.label(RichText::new(t("WORKSPACE")).size(9.5).color(FAINT));
         ui.add_space(6.0);
 
         for (view, icon, label) in [
-            (View::Scan, Icon::Scan, t("Scan", "Scannen")),
-            (View::Pages, Icon::Pages, t("Pages", "Seiten")),
-            (View::Profiles, Icon::Profiles, t("Profiles", "Profile")),
-            (
-                View::Settings,
-                Icon::Settings,
-                t("Settings", "Einstellungen"),
-            ),
+            (View::Scan, Icon::Scan, t("Scan")),
+            (View::Pages, Icon::Pages, t("Pages")),
+            (View::Profiles, Icon::Profiles, t("Profiles")),
+            (View::Settings, Icon::Settings, t("Settings")),
         ] {
             nav_button(ui, icon, label, self.view == view, || self.view = view);
         }
@@ -1641,13 +1510,13 @@ impl ScanApp {
                 ui.horizontal(|ui| {
                     icons::show(ui, Icon::Warning, 16.0, YELLOW);
                     ui.label(
-                        RichText::new(tf!("{} system notice(s)", "{} Systemhinweis(e)", missing))
+                        RichText::new(tf!("{} system notice(s)", missing))
                             .size(11.0)
                             .color(YELLOW),
                     );
                 });
                 ui.label(
-                    RichText::new(t("Details in Settings", "Details in den Einstellungen"))
+                    RichText::new(t("Details in Settings"))
                         .size(10.0)
                         .color(MUTED),
                 );
@@ -1656,11 +1525,7 @@ impl ScanApp {
 
         if let UpdateState::Available(release) = &self.update {
             ui.add_space(8.0);
-            let label = tf!(
-                "Update {} available",
-                "Update {} verfügbar",
-                release.version
-            );
+            let label = tf!("Update {} available", release.version);
             let card = theme::soft_card().show(ui, |ui| {
                 ui.set_width(190.0);
                 ui.horizontal(|ui| {
@@ -1668,7 +1533,7 @@ impl ScanApp {
                     wrapped_label(ui, RichText::new(label).size(11.0).color(MINT));
                 });
                 ui.label(
-                    RichText::new(t("Details in Settings", "Details in den Einstellungen"))
+                    RichText::new(t("Details in Settings"))
                         .size(10.0)
                         .color(MUTED),
                 );
@@ -1693,7 +1558,7 @@ impl ScanApp {
                 ui.add_space(12.0);
                 ui.label(RichText::new("SCANNER").size(9.5).color(MUTED));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, Icon::Refresh, t("Reload devices", "Geräte neu laden")) {
+                    if icon_button(ui, Icon::Refresh, t("Reload devices")) {
                         self.reload_devices();
                     }
                 });
@@ -1706,13 +1571,13 @@ impl ScanApp {
                         .to_string()
                 })
                 .filter(|label| !label.is_empty())
-                .unwrap_or_else(|| t("Not connected", "Nicht verbunden").into());
+                .unwrap_or_else(|| t("Not connected").into());
             ui.label(RichText::new(label).size(12.5).strong());
             ui.label(
                 RichText::new(
                     self.current_device()
                         .map(|device| device.backend.clone())
-                        .unwrap_or_else(|| tf!("{} ready", "{} bereit", crate::scanner::SYSTEM)),
+                        .unwrap_or_else(|| tf!("{} ready", crate::scanner::SYSTEM)),
                 )
                 .size(10.5)
                 .color(MUTED),
@@ -1737,7 +1602,7 @@ impl ScanApp {
             return;
         }
         ui.add_space(18.0);
-        ui.label(RichText::new(t("RECENT", "ZULETZT")).size(9.5).color(FAINT));
+        ui.label(RichText::new(t("RECENT")).size(9.5).color(FAINT));
         ui.add_space(2.0);
         let mut open = None;
         let mut forget = None;
@@ -1757,18 +1622,15 @@ impl ScanApp {
                 open = Some(file.clone());
             }
             entry.context_menu(|ui| {
-                if ui.button(t("Open", "Öffnen")).clicked() {
+                if ui.button(t("Open")).clicked() {
                     open = Some(file.clone());
                     ui.close();
                 }
-                if ui.button(t("Show in folder", "Im Ordner zeigen")).clicked() {
+                if ui.button(t("Show in folder")).clicked() {
                     open = file.parent().map(|dir| dir.to_path_buf());
                     ui.close();
                 }
-                if ui
-                    .button(t("Remove from this list", "Aus dieser Liste entfernen"))
-                    .clicked()
-                {
+                if ui.button(t("Remove from this list")).clicked() {
                     forget = Some(file.clone());
                     ui.close();
                 }
@@ -1776,11 +1638,7 @@ impl ScanApp {
         }
         if let Some(path) = open {
             if !path.exists() {
-                self.error = Some(tf!(
-                    "{} is no longer there.",
-                    "{} ist nicht mehr vorhanden.",
-                    path.display()
-                ));
+                self.error = Some(tf!("{} is no longer there.", path.display()));
                 forget = Some(path);
             } else if let Err(error) = crate::open_in_system(&path) {
                 self.error = Some(format!("{}: {error}", path.display()));
@@ -1807,7 +1665,7 @@ impl ScanApp {
                 } else {
                     status_pill(ui, MINT, MINT_DARK, &self.status);
                 }
-                if ui.add(theme::secondary(t("Reload", "Neu laden"))).clicked() {
+                if ui.add(theme::secondary(t("Reload"))).clicked() {
                     self.reload_devices();
                 }
             });
@@ -1842,19 +1700,16 @@ impl ScanApp {
                 .show(ui, |ui| {
                     theme::section_title(
                         ui,
-                        t("Set up scan", "Scan einrichten"),
-                        Some(t(
-                            "Everything is read directly from the scanner.",
-                            "Alles wird direkt vom Scanner gelesen.",
-                        )),
+                        t("Set up scan"),
+                        Some(t("Everything is read directly from the scanner.")),
                     );
                     ui.add_space(10.0);
-                    ui.label(RichText::new(t("Device", "Gerät")).size(11.0).color(MUTED));
+                    ui.label(RichText::new(t("Device")).size(11.0).color(MUTED));
                     let selected = self.current_device().map(Device::label).unwrap_or_else(|| {
                         if self.loader.is_some() {
-                            t("Searching for scanners…", "Suche Scanner…")
+                            t("Searching for scanners…")
                         } else {
-                            t("No scanner found", "Kein Scanner gefunden")
+                            t("No scanner found")
                         }
                         .into()
                     });
@@ -1886,7 +1741,7 @@ impl ScanApp {
                     }
 
                     ui.add_space(14.0);
-                    ui.label(RichText::new(t("Source", "Quelle")).size(11.0).color(MUTED));
+                    ui.label(RichText::new(t("Source")).size(11.0).color(MUTED));
                     let sources = self
                         .device_options
                         .as_ref()
@@ -1894,12 +1749,9 @@ impl ScanApp {
                         .unwrap_or_default();
                     if sources.is_empty() {
                         ui.label(
-                            RichText::new(t(
-                                "The device reports no source.",
-                                "Keine Quellenangabe vom Gerät.",
-                            ))
-                            .size(11.5)
-                            .color(FAINT),
+                            RichText::new(t("The device reports no source."))
+                                .size(11.5)
+                                .color(FAINT),
                         );
                     }
                     for value in sources {
@@ -1926,11 +1778,7 @@ impl ScanApp {
                     }
 
                     ui.add_space(14.0);
-                    ui.label(
-                        RichText::new(t("Color mode", "Farbmodus"))
-                            .size(11.0)
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new(t("Color mode")).size(11.0).color(MUTED));
                     let modes = self
                         .device_options
                         .as_ref()
@@ -1950,11 +1798,7 @@ impl ScanApp {
                     });
 
                     ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(t("Resolution", "Auflösung"))
-                            .size(11.0)
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new(t("Resolution")).size(11.0).color(MUTED));
                     let resolutions = self
                         .device_options
                         .as_ref()
@@ -1991,13 +1835,12 @@ impl ScanApp {
                         .map(|options| options.source_value_for(SourceKind::AdfSimplex).is_some())
                         .unwrap_or(false);
                     ui.horizontal(|ui| {
-                        if choice_button(ui, t("Off", "Aus"), self.duplex == DuplexMode::Off, true)
-                        {
+                        if choice_button(ui, t("Off"), self.duplex == DuplexMode::Off, true) {
                             self.set_duplex(DuplexMode::Off);
                         }
                         if choice_button(
                             ui,
-                            t("2 passes", "2 Durchgänge"),
+                            t("2 passes"),
                             self.duplex == DuplexMode::TwoPass,
                             has_simplex,
                         ) {
@@ -2005,7 +1848,7 @@ impl ScanApp {
                         }
                         if choice_button(
                             ui,
-                            t("Device", "Gerät"),
+                            t("Device"),
                             self.duplex == DuplexMode::Real,
                             has_duplex,
                         ) {
@@ -2017,7 +1860,6 @@ impl ScanApp {
                             ui,
                             RichText::new(t(
                                 "No duplex source detected – two passes are possible.",
-                                "Keine Duplex-Quelle erkannt – zwei Durchgänge sind möglich.",
                             ))
                             .size(10.5)
                             .color(MUTED),
@@ -2028,10 +1870,7 @@ impl ScanApp {
                     if ui
                         .checkbox(
                             &mut self.remove_blank_pages,
-                            t(
-                                "Remove blank pages automatically",
-                                "Leerseiten automatisch entfernen",
-                            ),
+                            t("Remove blank pages automatically"),
                         )
                         .changed()
                     {
@@ -2044,25 +1883,18 @@ impl ScanApp {
                         ui.add(
                             egui::ProgressBar::new(0.0)
                                 .animate(true)
-                                .text(tf!(
-                                    "{} page(s) scanned",
-                                    "{} Seite(n) gescannt",
-                                    self.progress_pages
-                                ))
+                                .text(tf!("{} page(s) scanned", self.progress_pages))
                                 .corner_radius(CornerRadius::same(3)),
                         );
                         ui.add_space(6.0);
-                        if ui
-                            .add(theme::danger(t("Stop scan", "Scan stoppen")))
-                            .clicked()
-                        {
+                        if ui.add(theme::danger(t("Stop scan"))).clicked() {
                             self.cancel_scan();
                         }
                     } else {
                         let scan_text = if self.source_kind == SourceKind::Flatbed {
-                            t("Scan page", "Seite scannen")
+                            t("Scan page")
                         } else {
-                            t("Scan stack", "Stapel scannen")
+                            t("Scan stack")
                         };
                         if ui
                             .add_enabled(self.current_device().is_some(), theme::primary(scan_text))
@@ -2075,9 +1907,7 @@ impl ScanApp {
                     if self.source_kind == SourceKind::Flatbed
                         && !self.scanning
                         && !self.pages.is_empty()
-                        && ui
-                            .add(theme::secondary(t("+ Another page", "+ Weitere Seite")))
-                            .clicked()
+                        && ui.add(theme::secondary(t("+ Another page"))).clicked()
                     {
                         self.start_scan(PendingScan::MorePage);
                     }
@@ -2086,19 +1916,13 @@ impl ScanApp {
                         && !self.scanning
                     {
                         ui.add_space(6.0);
-                        if ui
-                            .add(theme::secondary(t("Scan back sides", "Rückseiten scannen")))
-                            .clicked()
-                        {
+                        if ui.add(theme::secondary(t("Scan back sides"))).clicked() {
                             self.start_scan(PendingScan::Backs);
                         }
                         ui.label(
-                            RichText::new(t(
-                                "Flip the stack, then scan the back sides.",
-                                "Stapel umdrehen, dann Rückseiten scannen.",
-                            ))
-                            .size(10.5)
-                            .color(MINT),
+                            RichText::new(t("Flip the stack, then scan the back sides."))
+                                .size(10.5)
+                                .color(MINT),
                         );
                     }
                 });
@@ -2110,46 +1934,31 @@ impl ScanApp {
             ui.set_width((width - 32.0).max(0.0));
             ui.set_min_height((height - 32.0).max(0.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("Preview", "Vorschau")).size(15.0).strong());
+                ui.label(RichText::new(t("Preview")).size(15.0).strong());
                 ui.label(
-                    RichText::new(tf!("{} page(s)", "{} Seite(n)", self.pages.len()))
+                    RichText::new(tf!("{} page(s)", self.pages.len()))
                         .size(11.0)
                         .color(MUTED),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        Icon::RotateRight,
-                        t("Rotate clockwise (R)", "Im Uhrzeigersinn drehen (R)"),
-                    ) {
+                    if icon_button(ui, Icon::RotateRight, t("Rotate clockwise (R)")) {
                         self.rotate_selected(true);
                     }
                     if icon_button(
                         ui,
                         Icon::RotateLeft,
-                        t(
-                            "Rotate counter-clockwise (Shift+R)",
-                            "Gegen Uhrzeigersinn drehen (Umschalt+R)",
-                        ),
+                        t("Rotate counter-clockwise (Shift+R)"),
                     ) {
                         self.rotate_selected(false);
                     }
-                    if icon_button(
-                        ui,
-                        Icon::Trash,
-                        t("Delete page (Del)", "Seite löschen (Entf)"),
-                    ) {
+                    if icon_button(ui, Icon::Trash, t("Delete page (Del)")) {
                         self.delete_selected();
                     }
                     ui.add_space(6.0);
-                    if icon_button(
-                        ui,
-                        Icon::Redo,
-                        t("Redo (Ctrl+Y)", "Wiederherstellen (Strg+Y)"),
-                    ) {
+                    if icon_button(ui, Icon::Redo, t("Redo (Ctrl+Y)")) {
                         self.redo();
                     }
-                    if icon_button(ui, Icon::Undo, t("Undo (Ctrl+Z)", "Rückgängig (Strg+Z)")) {
+                    if icon_button(ui, Icon::Undo, t("Undo (Ctrl+Z)")) {
                         self.undo();
                     }
                 });
@@ -2187,14 +1996,9 @@ impl ScanApp {
                                 );
                             });
                             ui.label(
-                                RichText::new(tf!(
-                                    "Page {} of {}",
-                                    "Seite {} von {}",
-                                    index + 1,
-                                    self.pages.len()
-                                ))
-                                .size(10.5)
-                                .color(MUTED),
+                                RichText::new(tf!("Page {} of {}", index + 1, self.pages.len()))
+                                    .size(10.5)
+                                    .color(MUTED),
                             );
                         }
                     } else {
@@ -2225,9 +2029,9 @@ impl ScanApp {
             (self.pages[index].brightness, self.pages[index].contrast);
         ui.spacing_mut().slider_width = 84.0;
         let small = |text: &str| RichText::new(text).size(10.5).color(MUTED);
-        ui.label(small(t("Brightness", "Helligkeit")));
+        ui.label(small(t("Brightness")));
         let b = ui.add(egui::Slider::new(&mut brightness, -100..=100).show_value(false));
-        ui.label(small(t("Contrast", "Kontrast")));
+        ui.label(small(t("Contrast")));
         let c = ui.add(egui::Slider::new(&mut contrast, -100..=100).show_value(false));
         if b.changed() || c.changed() {
             // One undo step for a whole move of the slider.
@@ -2254,10 +2058,7 @@ impl ScanApp {
         let small = |text: &str| RichText::new(text).size(10.5).color(MUTED);
         let adjusted = brightness != 0 || contrast != 0;
         if ui
-            .add_enabled(
-                adjusted,
-                egui::Button::new(small(t("Reset", "Zurücksetzen"))),
-            )
+            .add_enabled(adjusted, egui::Button::new(small(t("Reset"))))
             .clicked()
         {
             self.checkpoint();
@@ -2267,12 +2068,9 @@ impl ScanApp {
         if ui
             .add_enabled(
                 self.pages.len() > 1,
-                egui::Button::new(small(t("All pages", "Alle Seiten"))),
+                egui::Button::new(small(t("All pages"))),
             )
-            .on_hover_text(t(
-                "Use this page's brightness and contrast for every page",
-                "Helligkeit und Kontrast dieser Seite für alle Seiten übernehmen",
-            ))
+            .on_hover_text(t("Use this page's brightness and contrast for every page"))
             .clicked()
         {
             self.checkpoint();
@@ -2281,11 +2079,8 @@ impl ScanApp {
             }
         }
         if ui
-            .add(egui::Button::new(small(t("Straighten", "Gerade rücken"))))
-            .on_hover_text(t(
-                "Turn a tilted page so its text lines run level",
-                "Schiefe Seite so drehen, dass die Textzeilen waagerecht laufen",
-            ))
+            .add(egui::Button::new(small(t("Straighten"))))
+            .on_hover_text(t("Turn a tilted page so its text lines run level"))
             .clicked()
         {
             self.straighten_selected();
@@ -2294,23 +2089,16 @@ impl ScanApp {
 
     fn filmstrip_ui(&mut self, ui: &mut egui::Ui, height: f32) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("PAGES", "SEITEN")).size(9.5).color(FAINT));
-            ui.label(
-                RichText::new(t("Drag to reorder", "Ziehen zum Sortieren"))
-                    .size(10.0)
-                    .color(FAINT),
-            );
+            ui.label(RichText::new(t("PAGES")).size(9.5).color(FAINT));
+            ui.label(RichText::new(t("Drag to reorder")).size(10.0).color(FAINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
                         self.import_job.is_none() && !self.scanning,
-                        egui::Button::new(
-                            RichText::new(t("+ Add files", "+ Dateien hinzufügen")).size(10.5),
-                        ),
+                        egui::Button::new(RichText::new(t("+ Add files")).size(10.5)),
                     )
                     .on_hover_text(t(
                         "Add images or PDFs as pages. You can also drop them on the window.",
-                        "Bilder oder PDFs als Seiten hinzufügen. Du kannst sie auch auf das Fenster ziehen.",
                     ))
                     .clicked()
                 {
@@ -2321,12 +2109,9 @@ impl ScanApp {
         if self.pages.is_empty() {
             ui.add_space(12.0);
             ui.label(
-                RichText::new(t(
-                    "Your thumbnails appear here.",
-                    "Deine Miniaturen erscheinen hier.",
-                ))
-                .size(11.5)
-                .color(FAINT),
+                RichText::new(t("Your thumbnails appear here."))
+                    .size(11.5)
+                    .color(FAINT),
             );
             return;
         }
@@ -2362,7 +2147,7 @@ impl ScanApp {
                                     );
                                     ui.label(
                                         RichText::new(if self.is_blank(&self.pages[index]) {
-                                            tf!("{} · blank", "{} · leer", index + 1)
+                                            tf!("{} · blank", index + 1)
                                         } else {
                                             (index + 1).to_string()
                                         })
@@ -2410,19 +2195,11 @@ impl ScanApp {
                         ui.set_width((grid_width - 32.0).max(0.0));
                         ui.set_height((height - 32.0).max(0.0));
                         ui.horizontal(|ui| {
+                            ui.label(RichText::new(t("All pages")).size(15.0).strong());
                             ui.label(
-                                RichText::new(t("All pages", "Alle Seiten"))
-                                    .size(15.0)
-                                    .strong(),
-                            );
-                            ui.label(
-                                RichText::new(tf!(
-                                    "{} in the stack",
-                                    "{} im Stapel",
-                                    self.pages.len()
-                                ))
-                                .size(11.0)
-                                .color(MUTED),
+                                RichText::new(tf!("{} in the stack", self.pages.len()))
+                                    .size(11.0)
+                                    .color(MUTED),
                             );
                         });
                         ui.add_space(10.0);
@@ -2430,22 +2207,12 @@ impl ScanApp {
                             ui.add_space(40.0);
                             ui.vertical_centered(|ui| {
                                 icons::show(ui, Icon::Pages, 42.0, FAINT);
+                                ui.label(RichText::new(t("No pages yet")).size(15.0).strong());
                                 ui.label(
-                                    RichText::new(t("No pages yet", "Noch keine Seiten"))
-                                        .size(15.0)
-                                        .strong(),
+                                    RichText::new(t("Start a scan in the “Scan” section."))
+                                        .color(MUTED),
                                 );
-                                ui.label(
-                                    RichText::new(t(
-                                        "Start a scan in the “Scan” section.",
-                                        "Starte einen Scan im Bereich „Scannen“.",
-                                    ))
-                                    .color(MUTED),
-                                );
-                                if ui
-                                    .add(theme::primary(t("Go to scan", "Zum Scan")))
-                                    .clicked()
-                                {
+                                if ui.add(theme::primary(t("Go to scan"))).clicked() {
                                     self.view = View::Scan;
                                 }
                             });
@@ -2505,7 +2272,6 @@ impl ScanApp {
                                                                     ui.label(
                                                                         RichText::new(tf!(
                                                                             "Page {}",
-                                                                            "Seite {}",
                                                                             index + 1
                                                                         ))
                                                                         .size(11.0)
@@ -2521,7 +2287,6 @@ impl ScanApp {
                                                                         ui.label(
                                                                             RichText::new(t(
                                                                                 "detected as blank",
-                                                                                "leer erkannt",
                                                                             ))
                                                                             .size(9.5)
                                                                             .color(YELLOW),
@@ -2572,10 +2337,10 @@ impl ScanApp {
             theme::card().show(ui, |ui| {
                 ui.set_width((list_width - 32.0).max(0.0));
                 ui.set_height((height - 32.0).max(0.0));
-                ui.label(RichText::new(t("Saved profiles", "Gespeicherte Profile")).size(15.0).strong());
+                ui.label(RichText::new(t("Saved profiles")).size(15.0).strong());
                 ui.add_space(10.0);
                 if self.config.profiles.is_empty() {
-                    ui.label(RichText::new(t("No profiles saved yet.", "Noch keine Profile gespeichert.")).color(MUTED));
+                    ui.label(RichText::new(t("No profiles saved yet.")).color(MUTED));
                 }
                 let profiles = self.config.profiles.clone();
                 for profile in profiles {
@@ -2583,12 +2348,18 @@ impl ScanApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(&profile.name)
-                                    .size(12.0)
-                                    .color(if selected { ACCENT } else { TEXT }),
+                                RichText::new(&profile.name).size(12.0).color(if selected {
+                                    ACCENT
+                                } else {
+                                    TEXT
+                                }),
                             )
                             .fill(if selected { ACCENT_DARK } else { INPUT })
-                            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::new(1.0, BORDER_SOFT) })
+                            .stroke(if selected {
+                                Stroke::new(1.0, ACCENT)
+                            } else {
+                                Stroke::new(1.0, BORDER_SOFT)
+                            })
                             .corner_radius(CornerRadius::same(9))
                             .min_size(Vec2::new(ui.available_width(), 54.0)),
                         )
@@ -2599,10 +2370,10 @@ impl ScanApp {
                     ui.add_space(6.0);
                 }
                 ui.add_space(8.0);
-                if ui.add(theme::secondary(t("+ New profile", "+ Neues Profil"))).clicked() {
+                if ui.add(theme::secondary(t("+ New profile"))).clicked() {
                     self.profile_name.clear();
                     self.make_default = false;
-                    self.status = t("New profile prepared.", "Neues Profil vorbereitet.").into();
+                    self.status = t("New profile prepared.").into();
                 }
             });
             ui.add_space(14.0);
@@ -2614,13 +2385,17 @@ impl ScanApp {
                     .id_salt("profile-form")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        theme::section_title(ui, t("Edit profile", "Profil bearbeiten"), Some(t("The device is recognized by vendor and model.", "Gerät wird über Hersteller und Modell wiedererkannt.")));
+                        theme::section_title(
+                            ui,
+                            t("Edit profile"),
+                            Some(t("The device is recognized by vendor and model.")),
+                        );
                         ui.add_space(12.0);
                         ui.label("Name");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.profile_name)
                                 .desired_width(f32::INFINITY)
-                                .hint_text(t("e.g. Brother – Feeder – 300 dpi Grayscale", "z. B. Brother – Einzug – 300 dpi Graustufen")),
+                                .hint_text(t("e.g. Brother – Feeder – 300 dpi Grayscale")),
                         );
                         ui.add_space(14.0);
                         if let Some(device) = self.current_device() {
@@ -2628,29 +2403,40 @@ impl ScanApp {
                                 ui.set_width(ui.available_width());
                                 ui.label(RichText::new(device.label()).strong());
                                 ui.label(
-                                    RichText::new(tf!("Recognized as {}", "Erkannt als {}", device.match_key()))
+                                    RichText::new(tf!("Recognized as {}", device.match_key()))
                                         .size(10.5)
                                         .color(MUTED),
                                 );
                             });
                             ui.add_space(14.0);
                         }
-                        egui::Grid::new("profile-summary").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                            summary_row(ui, t("Source", "Quelle"), self.source_kind.label());
-                            summary_row(ui, t("Color mode", "Farbmodus"), self.color_mode.label());
-                            summary_row(ui, t("Resolution", "Auflösung"), &format!("{} dpi", self.resolution));
-                            summary_row(ui, "Duplex", self.duplex.label());
-                        });
+                        egui::Grid::new("profile-summary")
+                            .num_columns(2)
+                            .spacing([16.0, 10.0])
+                            .show(ui, |ui| {
+                                summary_row(ui, t("Source"), self.source_kind.label());
+                                summary_row(ui, t("Color mode"), self.color_mode.label());
+                                summary_row(
+                                    ui,
+                                    t("Resolution"),
+                                    &format!("{} dpi", self.resolution),
+                                );
+                                summary_row(ui, "Duplex", self.duplex.label());
+                            });
                         ui.add_space(16.0);
-                        ui.checkbox(&mut self.make_default, t("Use as default profile", "Als Standardprofil verwenden"));
+                        ui.checkbox(&mut self.make_default, t("Use as default profile"));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.add(theme::primary(t("Save profile", "Profil speichern"))).clicked() {
+                            if ui.add(theme::primary(t("Save profile"))).clicked() {
                                 self.save_profile();
                             }
                             if !self.profile_name.trim().is_empty()
-                                && self.config.profiles.iter().any(|profile| profile.name == self.profile_name)
-                                && ui.add(theme::danger(t("Delete", "Löschen"))).clicked()
+                                && self
+                                    .config
+                                    .profiles
+                                    .iter()
+                                    .any(|profile| profile.name == self.profile_name)
+                                && ui.add(theme::danger(t("Delete"))).clicked()
                             {
                                 self.delete_profile();
                             }
@@ -2658,9 +2444,11 @@ impl ScanApp {
                         ui.add_space(16.0);
                         wrapped_label(
                             ui,
-                            RichText::new(t("Tip: set source, color mode and resolution in the “Scan” section.", "Tipp: Quelle, Farbmodus und Auflösung stellst du im Bereich „Scannen“ ein."))
-                                .size(11.0)
-                                .color(MUTED),
+                            RichText::new(t(
+                                "Tip: set source, color mode and resolution in the “Scan” section.",
+                            ))
+                            .size(11.0)
+                            .color(MUTED),
                         );
                     });
             });
@@ -2678,14 +2466,14 @@ impl ScanApp {
                     // runs sideways and pushes the second card to zero width.
                     ui.allocate_ui_with_layout(Vec2::new(left_width, 0.0), Layout::top_down(Align::Min), |ui| theme::card().show(ui, |ui| {
                         ui.set_width((left_width - 32.0).max(0.0));
-                        theme::section_title(ui, t("Language", "Sprache"), Some(t("Language of the app.", "Sprache der App.")));
+                        theme::section_title(ui, t("Language"), Some(t("Language of the app.")));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            for (code, name) in [("en", "English"), ("de", "Deutsch")] {
+                            for (code, name) in crate::i18n::languages() {
                                 if choice_button(ui, name, self.config.language == code, true) && self.config.language != code {
                                     self.config.language = code.into();
                                     crate::i18n::set_language(code);
-                                    self.status = t("Language changed.", "Sprache geändert.").into();
+                                    self.status = t("Language changed.").into();
                                     if let Err(error) = self.config.save() {
                                         self.error = Some(error.to_string());
                                     }
@@ -2693,36 +2481,36 @@ impl ScanApp {
                             }
                         });
                         ui.add_space(20.0);
-                        theme::section_title(ui, t("PDF & output", "PDF & Ausgabe"), Some(t("Save searchable PDFs or send them straight to Paperless.", "Durchsuchbar speichern oder direkt an Paperless senden.")));
+                        theme::section_title(ui, t("PDF & output"), Some(t("Save searchable PDFs or send them straight to Paperless.")));
                         ui.add_space(14.0);
-                        ui.checkbox(&mut self.ocr_enabled, t("Enable OCR (searchable PDF)", "OCR aktivieren (durchsuchbares PDF)"));
+                        ui.checkbox(&mut self.ocr_enabled, t("Enable OCR (searchable PDF)"));
                         ui.horizontal(|ui| {
-                            ui.label(t("Language", "Sprache"));
+                            ui.label(t("Language"));
                             ui.add(egui::TextEdit::singleline(&mut self.ocr_language).desired_width(90.0).hint_text("deu"));
                         });
-                        ui.label(RichText::new(t("Tesseract language code, e.g. eng or eng+deu.", "Tesseract-Sprachcode, z. B. deu oder eng+deu.")).size(10.5).color(MUTED));
+                        ui.label(RichText::new(t("Tesseract language code, e.g. eng or eng+deu.")).size(10.5).color(MUTED));
                         ui.add_space(10.0);
-                        ui.label(t("File name pattern", "Dateinamensschema"));
+                        ui.label(t("File name pattern"));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filename_schema)
                                 .desired_width(f32::INFINITY)
                                 .hint_text("scan_%Y-%m-%d_%H%M%S.pdf"),
                         );
                         ui.add_space(12.0);
-                        folder_row(ui, t("Target folder", "Zielordner"), &mut self.target_dir, t("Choose target folder", "Zielordner auswählen"));
-                        folder_row(ui, t("Paperless consume", "Paperless-Consume"), &mut self.paperless_dir, t("Choose consume folder", "Consume-Ordner auswählen"));
+                        folder_row(ui, t("Target folder"), &mut self.target_dir, t("Choose target folder"));
+                        folder_row(ui, t("Paperless consume"), &mut self.paperless_dir, t("Choose consume folder"));
                         ui.add_space(12.0);
                         ui.add_space(8.0);
-                        theme::section_title(ui, t("Pages", "Seiten"), Some(t("What happens to pages after scanning and when the PDF is made.", "Was mit Seiten nach dem Scannen und beim Erstellen des PDFs passiert.")));
+                        theme::section_title(ui, t("Pages"), Some(t("What happens to pages after scanning and when the PDF is made.")));
                         ui.add_space(10.0);
-                        ui.checkbox(&mut self.config.straighten, t("Straighten tilted pages", "Schiefe Seiten gerade rücken"));
-                        ui.checkbox(&mut self.config.trim_borders, t("Trim the dark border beside the sheet", "Dunklen Rand neben dem Blatt abschneiden"));
-                        ui.checkbox(&mut self.config.split_at_blank, t("Start a new PDF at each blank sheet", "Bei jedem leeren Blatt ein neues PDF beginnen"));
-                        ui.label(RichText::new(t("Put a blank sheet between documents in the stack: each becomes its own PDF. In duplex both sides of the sheet have to be blank.", "Lege ein leeres Blatt zwischen die Dokumente im Stapel: Jedes wird ein eigenes PDF. Bei Duplex müssen beide Seiten des Blatts leer sein.")).size(10.5).color(MUTED));
+                        ui.checkbox(&mut self.config.straighten, t("Straighten tilted pages"));
+                        ui.checkbox(&mut self.config.trim_borders, t("Trim the dark border beside the sheet"));
+                        ui.checkbox(&mut self.config.split_at_blank, t("Start a new PDF at each blank sheet"));
+                        ui.label(RichText::new(t("Put a blank sheet between documents in the stack: each becomes its own PDF. In duplex both sides of the sheet have to be blank.")).size(10.5).color(MUTED));
                         ui.add_space(6.0);
-                        ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically", "Leerseiten automatisch entfernen"));
+                        ui.checkbox(&mut self.remove_blank_pages, t("Remove blank pages automatically"));
                         ui.horizontal(|ui| {
-                            ui.label(t("Blank up to", "Leer bis"));
+                            ui.label(t("Blank up to"));
                             ui.add(
                                 egui::Slider::new(&mut self.config.blank_threshold_percent, 0.005..=1.0)
                                     .logarithmic(true)
@@ -2730,9 +2518,9 @@ impl ScanApp {
                                     .suffix(" %"),
                             );
                         });
-                        ui.label(RichText::new(t("Share of a page that may be dark and still count as blank. Raise it if blank pages with shadows or show-through are kept, lower it if pages with little text are dropped.", "Anteil einer Seite, der dunkel sein darf, damit sie noch als leer gilt. Erhöhen, wenn Leerseiten mit Schatten oder Durchscheinen bleiben; senken, wenn Seiten mit wenig Text verschwinden.")).size(10.5).color(MUTED));
+                        ui.label(RichText::new(t("Share of a page that may be dark and still count as blank. Raise it if blank pages with shadows or show-through are kept, lower it if pages with little text are dropped.")).size(10.5).color(MUTED));
                         ui.add_space(14.0);
-                        if ui.add(theme::primary(t("Save settings", "Einstellungen speichern"))).clicked() {
+                        if ui.add(theme::primary(t("Save settings"))).clicked() {
                             self.save_settings();
                         }
                     }));
@@ -2742,14 +2530,14 @@ impl ScanApp {
                     ui.allocate_ui_with_layout(Vec2::new(right_width, 0.0), Layout::top_down(Align::Min), |ui| {
                     theme::card().show(ui, |ui| {
                         ui.set_width((right_width - 32.0).max(0.0));
-                        theme::section_title(ui, "System", Some(t("External tools for scanning and PDF.", "Externe Werkzeuge für Scan und PDF.")));
+                        theme::section_title(ui, "System", Some(t("External tools for scanning and PDF.")));
                         ui.add_space(12.0);
                         for tool in &self.tool_status {
                             ui.horizontal(|ui| {
                                 let (color, text) = if tool.present {
-                                    (MINT, t("ready", "bereit"))
+                                    (MINT, t("ready"))
                                 } else {
-                                    (YELLOW, t("missing", "fehlt"))
+                                    (YELLOW, t("missing"))
                                 };
                                 ui.painter().circle_filled(ui.cursor().min + Vec2::new(4.0, 10.0), 4.0, color);
                                 ui.add_space(14.0);
@@ -2766,7 +2554,7 @@ impl ScanApp {
                         }
                         wrapped_label(
                             ui,
-                            RichText::new(t("Wayland file dialogs need xdg-desktop-portal and a matching portal backend.", "Wayland-Dateidialoge benötigen xdg-desktop-portal und das passende Portal-Backend."))
+                            RichText::new(t("Wayland file dialogs need xdg-desktop-portal and a matching portal backend."))
                                 .size(10.5)
                                 .color(MUTED),
                         );
@@ -2779,21 +2567,21 @@ impl ScanApp {
                     ui.add_space(14.0);
                     theme::card().show(ui, |ui| {
                         ui.set_width((right_width - 32.0).max(0.0));
-                        theme::section_title(ui, t("Keyboard shortcuts", "Tastenkürzel"), None);
+                        theme::section_title(ui, t("Keyboard shortcuts"), None);
                         ui.add_space(8.0);
-                        let ctrl = if cfg!(target_os = "macos") { "Cmd" } else { t("Ctrl", "Strg") };
-                        let shift = t("Shift", "Umschalt");
+                        let ctrl = if cfg!(target_os = "macos") { "Cmd" } else { t("Ctrl") };
+                        let shift = t("Shift");
                         egui::Grid::new("shortcuts").num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
                         for (keys, action) in [
-                            (format!("{ctrl}+Enter"), t("Scan", "Scannen")),
-                            ("Esc".to_string(), t("Stop scan", "Scan stoppen")),
-                            (format!("{ctrl}+S"), t("Save as PDF", "Als PDF speichern")),
-                            (t("Left / Right", "Links / Rechts").to_string(), t("Previous / next page", "Vorige / nächste Seite")),
-                            (format!("R / {shift}+R"), t("Rotate page", "Seite drehen")),
-                            (t("Del", "Entf").to_string(), t("Delete page", "Seite löschen")),
-                            (format!("{ctrl}+Z / {ctrl}+Y"), t("Undo / redo", "Rückgängig / wiederherstellen")),
-                            (format!("{ctrl}+1 … 4"), t("Switch section", "Bereich wechseln")),
-                            ("F5".to_string(), t("Reload scanners", "Scanner neu laden")),
+                            (format!("{ctrl}+Enter"), t("Scan")),
+                            ("Esc".to_string(), t("Stop scan")),
+                            (format!("{ctrl}+S"), t("Save as PDF")),
+                            (t("Left / Right").to_string(), t("Previous / next page")),
+                            (format!("R / {shift}+R"), t("Rotate page")),
+                            (t("Del").to_string(), t("Delete page")),
+                            (format!("{ctrl}+Z / {ctrl}+Y"), t("Undo / redo")),
+                            (format!("{ctrl}+1 … 4"), t("Switch section")),
+                            ("F5".to_string(), t("Reload scanners")),
                         ] {
                             summary_row(ui, action, &keys);
                         }
@@ -2806,8 +2594,8 @@ impl ScanApp {
                     ui.set_width(ui.available_width());
                     theme::section_title(
                         ui,
-                        t("Advanced original options", "Erweiterte Original-Optionen"),
-                        Some(t("All extra options straight from the scanner – also for unknown devices.", "Alle zusätzlichen Optionen direkt vom Scanner – auch für unbekannte Geräte.")),
+                        t("Advanced original options"),
+                        Some(t("All extra options straight from the scanner – also for unknown devices.")),
                     );
                     ui.add_space(12.0);
                     self.advanced_options_ui(ui);
@@ -2818,13 +2606,13 @@ impl ScanApp {
     fn updates_ui(&mut self, ui: &mut egui::Ui) {
         theme::section_title(
             ui,
-            t("Updates", "Updates"),
-            Some(&tf!("Version {}", "Version {}", update::current_version())),
+            t("Updates"),
+            Some(&tf!("Version {}", update::current_version())),
         );
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             for (channel, label) in [
-                (Channel::Stable, t("Stable", "Stabil")),
+                (Channel::Stable, t("Stable")),
                 (Channel::Nightly, "Nightly"),
             ] {
                 if choice_button(ui, label, self.config.update_channel == channel, true) {
@@ -2835,11 +2623,10 @@ impl ScanApp {
         wrapped_label(
             ui,
             RichText::new(match self.config.update_channel {
-                Channel::Stable => t("Tested releases.", "Getestete Versionen."),
-                Channel::Nightly => t(
-                    "A build of the newest changes, every night there are some. Can have bugs.",
-                    "Ein Build der neuesten Änderungen, jede Nacht, in der es welche gibt. Kann Fehler haben.",
-                ),
+                Channel::Stable => t("Tested releases."),
+                Channel::Nightly => {
+                    t("A build of the newest changes, every night there are some. Can have bugs.")
+                }
             })
             .size(10.5)
             .color(MUTED),
@@ -2848,10 +2635,7 @@ impl ScanApp {
         if ui
             .checkbox(
                 &mut self.config.check_updates,
-                t(
-                    "Check for updates at start",
-                    "Beim Start nach Updates suchen",
-                ),
+                t("Check for updates at start"),
             )
             .changed()
         {
@@ -2866,33 +2650,22 @@ impl ScanApp {
             UpdateState::Checking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(t("Looking for updates…", "Suche nach Updates…"));
+                    ui.label(t("Looking for updates…"));
                 });
             }
             UpdateState::UpToDate => {
-                ui.label(
-                    RichText::new(t("Papercrab is up to date.", "Papercrab ist aktuell."))
-                        .color(MINT),
-                );
+                ui.label(RichText::new(t("Papercrab is up to date.")).color(MINT));
             }
             UpdateState::Available(release) => {
                 ui.label(
-                    RichText::new(tf!(
-                        "Version {} is available.",
-                        "Version {} ist verfügbar.",
-                        release.version
-                    ))
-                    .strong()
-                    .color(MINT),
+                    RichText::new(tf!("Version {} is available.", release.version))
+                        .strong()
+                        .color(MINT),
                 );
                 ui.add_space(6.0);
                 if self.install_dir.is_some() {
                     if ui
-                        .add(theme::primary(&tf!(
-                            "Update to {}",
-                            "Auf {} aktualisieren",
-                            release.version
-                        )))
+                        .add(theme::primary(&tf!("Update to {}", release.version)))
                         .clicked()
                     {
                         self.install_update(release);
@@ -2902,7 +2675,6 @@ impl ScanApp {
                         ui,
                         RichText::new(t(
                             "This copy wasn't put in place by the installer, so it can't update itself. Get the new version here:",
-                            "Diese Kopie wurde nicht mit dem Installer eingerichtet und kann sich nicht selbst aktualisieren. Die neue Version gibt es hier:",
                         ))
                         .size(10.5)
                         .color(MUTED),
@@ -2913,24 +2685,20 @@ impl ScanApp {
             UpdateState::Installing(version) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(tf!("Installing {}…", "{} wird installiert…", version));
+                    ui.label(tf!("Installing {}…", version));
                 });
             }
             UpdateState::Installed(version) => {
                 ui.label(
-                    RichText::new(tf!(
-                        "Version {} is installed.",
-                        "Version {} ist installiert.",
-                        version
-                    ))
-                    .strong()
-                    .color(MINT),
+                    RichText::new(tf!("Version {} is installed.", version))
+                        .strong()
+                        .color(MINT),
                 );
                 ui.add_space(6.0);
                 if let Some(dir) = self.install_dir.clone() {
                     let restart = ui.add_enabled(
                         !self.scanning && self.pdf_job.is_none(),
-                        theme::primary(t("Restart now", "Jetzt neu starten")),
+                        theme::primary(t("Restart now")),
                     );
                     if restart.clicked() {
                         match update::restart(&dir) {
@@ -2941,12 +2709,9 @@ impl ScanApp {
                     if !self.pages.is_empty() {
                         wrapped_label(
                             ui,
-                            RichText::new(t(
-                                "Scanned pages not saved as PDF are lost on restart.",
-                                "Nicht als PDF gespeicherte Seiten gehen beim Neustart verloren.",
-                            ))
-                            .size(10.5)
-                            .color(YELLOW),
+                            RichText::new(t("Scanned pages not saved as PDF are lost on restart."))
+                                .size(10.5)
+                                .color(YELLOW),
                         );
                     }
                 }
@@ -2958,7 +2723,7 @@ impl ScanApp {
         let idle = self.update_job.is_none() && !matches!(self.update, UpdateState::Installed(_));
         ui.add_space(8.0);
         if ui
-            .add_enabled(idle, theme::secondary(t("Check now", "Jetzt prüfen")))
+            .add_enabled(idle, theme::secondary(t("Check now")))
             .clicked()
         {
             self.check_for_update();
@@ -2967,13 +2732,7 @@ impl ScanApp {
 
     fn advanced_options_ui(&mut self, ui: &mut egui::Ui) {
         let Some(options) = self.device_options.clone() else {
-            ui.label(
-                RichText::new(t(
-                    "No scanner options loaded.",
-                    "Keine Scanner-Optionen geladen.",
-                ))
-                .color(MUTED),
-            );
+            ui.label(RichText::new(t("No scanner options loaded.")).color(MUTED));
             return;
         };
         let core = [
@@ -3017,7 +2776,7 @@ impl ScanApp {
                             .unwrap_or_default();
                         let combo = egui::ComboBox::from_id_salt(&option.name)
                             .selected_text(if value.is_empty() {
-                                t("Default", "Standard")
+                                t("Default")
                             } else {
                                 &value
                             })
@@ -3082,12 +2841,9 @@ impl ScanApp {
                     }
                     OptionValue::Inactive => {
                         ui.label(
-                            RichText::new(t(
-                                "Currently inactive on the scanner.",
-                                "Derzeit vom Scanner inaktiv.",
-                            ))
-                            .size(10.5)
-                            .color(FAINT),
+                            RichText::new(t("Currently inactive on the scanner."))
+                                .size(10.5)
+                                .color(FAINT),
                         );
                     }
                 }
@@ -3095,30 +2851,18 @@ impl ScanApp {
             ui.add_space(10.0);
         }
         if shown == 0 {
-            ui.label(
-                RichText::new(t(
-                    "No extra options available.",
-                    "Keine zusätzlichen Optionen vorhanden.",
-                ))
-                .color(MUTED),
-            );
+            ui.label(RichText::new(t("No extra options available.")).color(MUTED));
         }
-        ui.collapsing(
-            t(
-                "Raw options from the scanner",
-                "Rohdaten der Scanner-Optionen",
-            ),
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(220.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut options.raw.clone())
-                                .font(egui::TextStyle::Monospace),
-                        );
-                    });
-            },
-        );
+        ui.collapsing(t("Raw options from the scanner"), |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut options.raw.clone())
+                            .font(egui::TextStyle::Monospace),
+                    );
+                });
+        });
     }
 
     fn footer_ui(&mut self, ui: &mut egui::Ui) {
@@ -3131,20 +2875,20 @@ impl ScanApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tf!("{} page(s)", "{} Seite(n)", self.pages.len()))
+                        RichText::new(tf!("{} page(s)", self.pages.len()))
                             .size(13.0)
                             .strong(),
                     );
                     let blanks = self.pages.iter().filter(|page| self.is_blank(page)).count();
                     if blanks > 0 {
                         ui.label(
-                            RichText::new(tf!("{} detected as blank", "{} leer erkannt", blanks))
+                            RichText::new(tf!("{} detected as blank", blanks))
                                 .size(11.0)
                                 .color(YELLOW),
                         );
                     }
                     if self.ocr_enabled {
-                        status_pill(ui, MINT, MINT_DARK, t("OCR on", "OCR an"));
+                        status_pill(ui, MINT, MINT_DARK, t("OCR on"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -3152,7 +2896,7 @@ impl ScanApp {
                                 !self.pages.is_empty()
                                     && self.paperless_dir.is_some()
                                     && self.pdf_job.is_none(),
-                                theme::primary(t("Send to Paperless", "An Paperless senden")),
+                                theme::primary(t("Send to Paperless")),
                             )
                             .clicked()
                         {
@@ -3161,7 +2905,7 @@ impl ScanApp {
                         if ui
                             .add_enabled(
                                 !self.pages.is_empty() && self.pdf_job.is_none(),
-                                theme::secondary(t("Save as PDF", "Als PDF speichern")),
+                                theme::secondary(t("Save as PDF")),
                             )
                             .clicked()
                         {
@@ -3336,17 +3080,14 @@ fn empty_preview(ui: &mut egui::Ui) {
     painter.text(
         rect.center() + Vec2::new(0.0, 88.0),
         egui::Align2::CENTER_CENTER,
-        t("No pages yet", "Noch keine Seiten"),
+        t("No pages yet"),
         egui::FontId::proportional(15.0),
         TEXT,
     );
     painter.text(
         rect.center() + Vec2::new(0.0, 112.0),
         egui::Align2::CENTER_CENTER,
-        t(
-            "Scan a stack – your pages appear here.",
-            "Scanne einen Stapel – deine Seiten erscheinen hier.",
-        ),
+        t("Scan a stack – your pages appear here."),
         egui::FontId::proportional(11.0),
         MUTED,
     );
@@ -3364,7 +3105,7 @@ fn folder_row(ui: &mut egui::Ui, label: &str, path: &mut Option<PathBuf>, title:
             let text = path
                 .as_ref()
                 .map(|path| truncate(&path.display().to_string(), 42))
-                .unwrap_or_else(|| t("Not set", "Nicht festgelegt").into());
+                .unwrap_or_else(|| t("Not set").into());
             ui.label(RichText::new(text).size(10.5).color(if path.is_some() {
                 MUTED
             } else {

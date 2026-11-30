@@ -97,7 +97,6 @@ impl ScannerBackend for ScanimageBackend {
 
         let _ = events.send(ScanEvent::Progress(tf!(
             "Opening {}…",
-            "Öffne {}…",
             request.device.label()
         )));
 
@@ -150,11 +149,8 @@ impl ScannerBackend for ScanimageBackend {
                             let _ = events.send(ScanEvent::Page { index: known_pages });
                             known_pages += 1;
                         }
-                        let _ = events.send(ScanEvent::Progress(tf!(
-                            "Page {} scanned…",
-                            "Seite {} gescannt…",
-                            known_pages
-                        )));
+                        let _ =
+                            events.send(ScanEvent::Progress(tf!("Page {} scanned…", known_pages)));
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -195,8 +191,7 @@ impl ScannerBackend for ScanimageBackend {
             // Einzug leer nach letzter Seite: kein echter Fehler, wenn schon Seiten da sind.
             if empty_feeder_msg && !pages.is_empty() {
                 let _ = events.send(ScanEvent::Progress(
-                    crate::i18n::t("Feeder empty – stack done.", "Einzug leer – Stapel fertig.")
-                        .into(),
+                    crate::i18n::t("Feeder empty – stack done.").into(),
                 ));
                 pages.sort_by_key(|p| page_number(p));
                 return Ok(pages);
@@ -213,11 +208,7 @@ impl ScannerBackend for ScanimageBackend {
         }
 
         pages.sort_by_key(|p| page_number(p));
-        let _ = events.send(ScanEvent::Progress(tf!(
-            "Done: {} page(s).",
-            "Fertig: {} Seite(n).",
-            pages.len()
-        )));
+        let _ = events.send(ScanEvent::Progress(tf!("Done: {} page(s).", pages.len())));
         Ok(pages)
     }
 }

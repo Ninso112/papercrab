@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # What goes into the download. Changes elsewhere (README, docs, .github) make no nightly.
-app=(src assets linux windows macos build.rs Cargo.toml Cargo.lock)
+app=(src assets locales linux windows macos build.rs Cargo.toml Cargo.lock)
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
 cargo_ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)

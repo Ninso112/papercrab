@@ -63,7 +63,7 @@
   </tr>
 </table>
 
-And for every day: **profiles** that bring back your scanner, source, mode and resolution in one click, an interface in **English and German**, and an app that **updates itself**. Scanning, OCR and the scanner search run in the background, so the window never freezes.
+And for every day: **profiles** that bring back your scanner, source, mode and resolution in one click, an interface in **English and German** ([add your language](TRANSLATING.md)), and an app that **updates itself**. Scanning, OCR and the scanner search run in the background, so the window never freezes.
 
 ## Install
 
@@ -232,7 +232,7 @@ Tests, the project's layout and how to send a change are in [Contributing to Pap
 
 ## Contributing
 
-Found a bug, or does your scanner misbehave? [Open an issue](https://github.com/Ninso112/papercrab/issues/new/choose). Questions and ideas are welcome in [Discussions](https://github.com/Ninso112/papercrab/discussions). Pull requests too: see [Contributing to Papercrab](CONTRIBUTING.md).
+Found a bug, or does your scanner misbehave? [Open an issue](https://github.com/Ninso112/papercrab/issues/new/choose). Questions and ideas are welcome in [Discussions](https://github.com/Ninso112/papercrab/discussions). Pull requests too: see [Contributing to Papercrab](CONTRIBUTING.md). So are translations, which need no programming: see [Translating Papercrab](TRANSLATING.md).
 
 ## License
 

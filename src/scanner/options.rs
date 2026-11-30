@@ -28,10 +28,10 @@ impl SourceKind {
     pub fn label(&self) -> &'static str {
         use crate::i18n::t;
         match self {
-            SourceKind::Flatbed => t("Flatbed", "Flachbett"),
-            SourceKind::AdfSimplex => t("Feeder, single-sided", "Einzug einseitig"),
-            SourceKind::AdfDuplex => t("Feeder, duplex", "Einzug duplex"),
-            SourceKind::Unknown => t("Unknown", "Unbekannt"),
+            SourceKind::Flatbed => t("Flatbed"),
+            SourceKind::AdfSimplex => t("Feeder, single-sided"),
+            SourceKind::AdfDuplex => t("Feeder, duplex"),
+            SourceKind::Unknown => t("Unknown"),
         }
     }
 }
@@ -59,10 +59,10 @@ impl ColorMode {
     pub fn label(&self) -> &'static str {
         use crate::i18n::t;
         match self {
-            ColorMode::Color => t("Color", "Farbe"),
-            ColorMode::Gray => t("Grayscale", "Graustufen"),
-            ColorMode::Lineart => t("B/W", "S/W"),
-            ColorMode::Unknown => t("Unknown", "Unbekannt"),
+            ColorMode::Color => t("Color"),
+            ColorMode::Gray => t("Grayscale"),
+            ColorMode::Lineart => t("B/W"),
+            ColorMode::Unknown => t("Unknown"),
         }
     }
 }

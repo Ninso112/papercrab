@@ -266,7 +266,6 @@ impl ScannerBackend for WiaBackend {
         std::fs::create_dir_all(&request.output_dir)?;
         let _ = events.send(ScanEvent::Progress(tf!(
             "Opening {}…",
-            "Öffne {}…",
             request.device.label()
         )));
         let source = source_flags(request.source_value.as_deref());
@@ -324,11 +323,7 @@ impl ScannerBackend for WiaBackend {
                 if let Some(n) = line.strip_prefix("PAGE ") {
                     let n: usize = n.trim().parse().unwrap_or(1);
                     let _ = events.send(ScanEvent::Page { index: n - 1 });
-                    let _ = events.send(ScanEvent::Progress(tf!(
-                        "Page {} scanned…",
-                        "Seite {} gescannt…",
-                        n
-                    )));
+                    let _ = events.send(ScanEvent::Progress(tf!("Page {} scanned…", n)));
                 } else if line.starts_with("ERROR") {
                     error = Some(classify_error(&line));
                 }
@@ -365,11 +360,7 @@ impl ScannerBackend for WiaBackend {
                 ScanError::EmptyFeeder
             });
         }
-        let _ = events.send(ScanEvent::Progress(tf!(
-            "Done: {} page(s).",
-            "Fertig: {} Seite(n).",
-            pages.len()
-        )));
+        let _ = events.send(ScanEvent::Progress(tf!("Done: {} page(s).", pages.len())));
         Ok(pages)
     }
 }

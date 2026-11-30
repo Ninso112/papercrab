@@ -53,9 +53,8 @@ pub fn spawn_scan(
         let _ = std::fs::create_dir_all(&request.output_dir);
         let outcome = match backend.scan(&request, cancel2, events_tx.clone()) {
             Ok(paths) => {
-                let _ = events_tx.send(ScanEvent::Progress(
-                    crate::i18n::t("Loading pages…", "Seiten werden geladen…").into(),
-                ));
+                let _ =
+                    events_tx.send(ScanEvent::Progress(crate::i18n::t("Loading pages…").into()));
                 let mut pages = Vec::new();
                 let mut unreadable = Vec::new();
                 for path in paths {

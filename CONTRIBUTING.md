@@ -42,7 +42,9 @@ Then run the app and try what you changed, with a real scanner if it's about sca
 ```
 src/
   main.rs          # startup, --screenshot, --version
-  i18n.rs          # English/German texts: t("English", "Deutsch")
+  i18n.rs          # texts: t("English") looked up in locales/<code>.toml
+  image_ops.rs     # straighten, trim dark borders, brightness and contrast
+  import.rs        # pages from image files and PDFs
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
   pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
@@ -58,6 +60,7 @@ src/
     interleave.rs  # two-pass duplex interleaving
     blank.rs       # blank page heuristic
   ui/              # egui/eframe GUI, theme, drawn icons
+locales/           # one file per language: English text = translation
 tests/fixtures/    # real scanimage -A outputs from several backends
 linux/             # install.sh, the menu entry, package.sh (packs the release download)
 windows/           # Inno Setup installer script
@@ -71,7 +74,7 @@ macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 - **Keep it small.** Reuse what's already in the code before adding something new, and say in the pull request why a new dependency is needed.
 - **No device-specific code.** Devices and their options are read at runtime. When a scanner isn't recognized, improve the heuristics in `src/scanner/options.rs` and add its `scanimage -A` output to `tests/fixtures/` with a test, rather than matching its name.
 - **Scanner access goes through `ScannerBackend`** (`src/scanner/backend.rs`), so the GUI doesn't depend on `scanimage`.
-- **Text people see comes in both languages:** `t("English", "Deutsch")`, or `tf!` with placeholders.
+- **Text people see goes through translations:** write it in English as `t("Scan")`, or `tf!("Page {} of {}", page, count)` with values, and add the German line to `locales/de.toml`. See [Translating Papercrab](TRANSLATING.md).
 - **The window never waits.** Scanning, device search, PDFs and updates run in background threads; the UI polls for the result.
 - **Tests help.** A new parser or heuristic is easier to review with a small test next to it that fails if it breaks.
 - **Comments say why**, not what the next line does.
@@ -85,6 +88,10 @@ macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 ## Releases
 
 Every night that the app changed, a nightly build is published as a prerelease; the app's nightly channel installs it. A stable release is a tag `v<version>` matching `Cargo.toml`. Release notes are written from the commit subjects since the release before ([`notes.sh`](.github/scripts/notes.sh)), which is one more reason to word them for someone using the app. Commits starting with `README`, `Tests`, `CI`, `Docs` or `Version` are left out. See [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+## Translations
+
+Translations don't need Rust or a build. See [Translating Papercrab](TRANSLATING.md).
 
 ## License
 

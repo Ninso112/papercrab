@@ -174,7 +174,7 @@ impl Config {
     pub fn save(&self) -> Result<(), ConfigError> {
         let Some(path) = config_path() else {
             return Err(ConfigError::Write(
-                crate::i18n::t("no config directory", "kein Config-Verzeichnis").into(),
+                crate::i18n::t("no config directory").into(),
             ));
         };
         self.save_to(&path)

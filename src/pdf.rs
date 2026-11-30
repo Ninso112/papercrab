@@ -343,11 +343,7 @@ pub fn send_to_paperless(pdf: &Path, consume_dir: &Path) -> Result<PathBuf, PdfE
         }
     }
     Err(PdfError::Other(
-        crate::i18n::t(
-            "No free file name in the consume folder.",
-            "Kein freier Dateiname im Consume-Ordner.",
-        )
-        .into(),
+        crate::i18n::t("No free file name in the consume folder.").into(),
     ))
 }
 

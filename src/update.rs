@@ -154,7 +154,7 @@ pub fn check(channel: Channel) -> Result<Option<Release>, String> {
     if !out.status.success() {
         return Err(format!(
             "{}: {}",
-            crate::i18n::t("Couldn't reach GitHub", "GitHub nicht erreichbar"),
+            crate::i18n::t("Couldn't reach GitHub"),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
@@ -246,11 +246,9 @@ fn download(release: &Release, work: &Path) -> Result<PathBuf, String> {
             .map(|b| format!("{b:02x}"))
             .collect();
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err(crate::i18n::t(
-                "The download is damaged (checksum differs). Try again.",
-                "Der Download ist beschädigt (Prüfsumme weicht ab). Bitte erneut versuchen.",
-            )
-            .into());
+            return Err(
+                crate::i18n::t("The download is damaged (checksum differs). Try again.").into(),
+            );
         }
     }
     let unpacked = work.join("unpacked");
