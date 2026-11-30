@@ -91,10 +91,13 @@ pub fn spawn_scan(
 pub fn make_temp_dir() -> std::io::Result<PathBuf> {
     let base = std::env::temp_dir().join("papercrab");
     std::fs::create_dir_all(&base)?;
+    // The counter keeps two scans started in the same millisecond apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let uniq = format!(
-        "scan-{}-{}",
+        "scan-{}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_millis()
+        chrono::Utc::now().timestamp_millis(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let dir = base.join(uniq);
     std::fs::create_dir_all(&dir)?;

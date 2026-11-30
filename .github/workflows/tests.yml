@@ -1,0 +1,94 @@
+name: Tests
+
+# Runs on every pull request and on pushes to main.
+# Not for changes only to the README and its screenshots, which the code doesn't use.
+on:
+  pull_request:
+    paths-ignore: [README.md, docs/**]
+  push:
+    branches: [main]
+    paths-ignore: [README.md, docs/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request or branch replaces a run still going.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # What eframe links against.
+  GUI_LIBS: libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+
+jobs:
+  # Formatting, lints and the unit tests: option heuristics against real `scanimage -A`
+  # output from several backends (tests/fixtures), duplex interleaving, blank pages, config.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries
+        run: sudo apt-get update && sudo apt-get install -y $GUI_LIBS
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Test
+        run: cargo test --locked
+
+      # Also when a test failed, so one run shows both.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  # The real tools instead of fixtures: scans from SANE's virtual `test` device through
+  # scanimage (flatbed, a feeder stack that runs empty, cancelling), then img2pdf and
+  # ocrmypdf. Then the app itself starts on a virtual display and draws its window.
+  end-to-end:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries and scanning tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y $GUI_LIBS sane-utils img2pdf ocrmypdf tesseract-ocr-deu xvfb libgl1-mesa-dri
+
+      # SANE's test backend is off by default; a config dir of our own turns on only it.
+      - name: Enable the SANE test device
+        run: |
+          mkdir -p "$RUNNER_TEMP/sane.d"
+          echo test > "$RUNNER_TEMP/sane.d/dll.conf"
+          echo "SANE_CONFIG_DIR=$RUNNER_TEMP/sane.d" >> "$GITHUB_ENV"
+
+      - name: Scan and PDF tests
+        run: |
+          scanimage -L
+          cargo test --locked -- --ignored
+
+      - name: Start the app
+        run: |
+          cargo build --locked
+          xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/papercrab --screenshot screenshot.png
+          test -s screenshot.png
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshot
+          path: screenshot.png
+          if-no-files-found: ignore

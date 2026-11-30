@@ -1,0 +1,161 @@
+//! End-to-end tests against SANE's virtual `test` device: the real `scanimage`, `img2pdf` and
+//! `ocrmypdf`, the same path a scan takes in the app (backend → scan thread → blank pages → PDF).
+//!
+//! Ignored by default because they need those tools and SANE's `test` backend, which is off in
+//! a normal install. CI runs them; locally:
+//!
+//! ```sh
+//! d=$(mktemp -d); echo test > "$d/dll.conf"
+//! SANE_CONFIG_DIR=$d cargo test -- --ignored
+//! ```
+
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::error::ScanError;
+use crate::pdf::{create_pdf, write_page_image, PdfOptions};
+use crate::scanner::backend::{CancelToken, Device, OptionOverride, ScanRequest, ScannerBackend};
+use crate::scanner::options::{ColorMode, SourceKind};
+use crate::scanner::scan::{make_temp_dir, spawn_scan, ScanOutcome, ScannedPage};
+use crate::scanner::scanimage::ScanimageBackend;
+
+const DPI: u32 = 50;
+
+fn test_device(backend: &ScanimageBackend) -> Device {
+    backend
+        .list_devices()
+        .expect("scanimage -f")
+        .into_iter()
+        .find(|d| d.name == "test:0")
+        .expect("SANE test backend not enabled: set SANE_CONFIG_DIR to a dir whose dll.conf says `test`")
+}
+
+/// A request built the way the UI builds one: option names and values come from the device.
+fn request(source: SourceKind, picture: &str) -> ScanRequest {
+    let backend = ScanimageBackend::new();
+    let device = test_device(&backend);
+    let opts = backend.query_options(&device).expect("scanimage -A");
+    ScanRequest {
+        source_value: Some(opts.source_value_for(source).expect("source value")),
+        source_option_name: opts.source_option().map(|o| o.name.clone()),
+        mode_value: Some(opts.mode_value_for(ColorMode::Gray).expect("gray mode")),
+        mode_option_name: opts.mode_option().map(|o| o.name.clone()),
+        resolution: Some(DPI),
+        resolution_option_name: opts.resolution_option().map(|o| o.name.clone()),
+        extra: vec![OptionOverride {
+            name: "test-picture".into(),
+            value: picture.into(),
+        }],
+        output_dir: make_temp_dir().unwrap(),
+        batch: source != SourceKind::Flatbed,
+        device,
+    }
+}
+
+fn scan(request: ScanRequest, cancel: CancelToken) -> Result<Vec<ScannedPage>, ScanError> {
+    let handle = spawn_scan(Arc::new(ScanimageBackend::new()), request, cancel);
+    match handle.result.recv().expect("scan thread result") {
+        ScanOutcome::Ok { pages, unreadable } => {
+            assert!(unreadable.is_empty(), "unreadable pages: {unreadable:?}");
+            Ok(pages)
+        }
+        ScanOutcome::Err(e) => Err(e),
+    }
+}
+
+fn pdf_bytes(path: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"%PDF"), "not a PDF: {}", path.display());
+    bytes
+}
+
+#[test]
+#[ignore = "needs scanimage with the SANE test backend"]
+fn test_device_is_found_and_classified() {
+    let backend = ScanimageBackend::new();
+    let device = test_device(&backend);
+    assert_eq!(device.backend, "test");
+    assert_eq!(device.vendor, "Noname");
+    assert_eq!(device.model, "frontend-tester");
+
+    let opts = backend.query_options(&device).unwrap();
+    assert!(opts.has_flatbed());
+    assert!(opts.has_adf());
+    assert!(!opts.has_duplex_source());
+    let modes = opts.color_modes();
+    assert!(modes.contains(&ColorMode::Gray) && modes.contains(&ColorMode::Color));
+    assert!(opts.resolutions().contains(&300));
+}
+
+#[test]
+#[ignore = "needs scanimage with the SANE test backend"]
+fn flatbed_scans_exactly_one_page() {
+    let pages = scan(
+        request(SourceKind::Flatbed, "Solid black"),
+        CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(!pages[0].blank, "a black page is not blank");
+    assert_eq!(pages[0].dpi, DPI);
+}
+
+#[test]
+#[ignore = "needs scanimage with the SANE test backend"]
+fn feeder_stack_ends_cleanly_when_the_feeder_runs_empty() {
+    // The test device's feeder is "empty" after 10 sheets; that ends the stack, it is no error.
+    let pages = scan(
+        request(SourceKind::AdfSimplex, "Solid white"),
+        CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(pages.len(), 10);
+    assert!(pages.iter().all(|p| p.blank), "white pages count as blank");
+}
+
+#[test]
+#[ignore = "needs scanimage with the SANE test backend"]
+fn cancelling_stops_the_scan() {
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let result = scan(request(SourceKind::AdfSimplex, "Grid"), cancel);
+    assert!(
+        matches!(result, Err(ScanError::Cancelled)),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[test]
+#[ignore = "needs scanimage, img2pdf and ocrmypdf"]
+fn scanned_pages_become_a_pdf_with_the_right_page_size() {
+    let pages = scan(request(SourceKind::Flatbed, "Grid"), CancelToken::new()).unwrap();
+    let dir = make_temp_dir().unwrap();
+    let files: Vec<_> = pages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| write_page_image(&p.image, p.dpi, &dir.join(format!("p{i}"))).unwrap())
+        .collect();
+
+    // Without the page's dpi img2pdf would assume 96 dpi and make the page about half as wide.
+    let (w, h) = (pages[0].image.width(), pages[0].image.height());
+    let media_box = format!(
+        "/MediaBox [ 0 0 {} {} ]",
+        w as f64 * 72.0 / DPI as f64,
+        h as f64 * 72.0 / DPI as f64
+    );
+    let plain = dir.join("plain.pdf");
+    create_pdf(&files, &plain, &PdfOptions::default()).unwrap();
+    let text = String::from_utf8_lossy(&pdf_bytes(&plain)).into_owned();
+    assert!(text.contains(&media_box), "expected {media_box}");
+
+    let ocr = dir.join("ocr.pdf");
+    let opts = PdfOptions {
+        ocr_enabled: true,
+        ocr_language: "deu".into(),
+        title: None,
+    };
+    create_pdf(&files, &ocr, &opts).unwrap();
+    pdf_bytes(&ocr);
+    let _ = std::fs::remove_dir_all(dir);
+}

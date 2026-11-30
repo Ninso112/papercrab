@@ -8,6 +8,9 @@ mod pdf;
 mod scanner;
 mod ui;
 
+#[cfg(test)]
+mod e2e_tests;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
