@@ -11,6 +11,7 @@ mod image_ops;
 mod import;
 mod pdf;
 mod scanner;
+mod selection;
 mod ui;
 mod update;
 

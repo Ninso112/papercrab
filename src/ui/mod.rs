@@ -176,6 +176,9 @@ pub struct ScanApp {
 
     pages: Vec<Page>,
     selected_page: Option<usize>,
+    /// Pages picked together with Ctrl or Shift (their ids); empty while only
+    /// `selected_page` is selected. See `selection`.
+    marked: std::collections::BTreeSet<u64>,
     next_page_id: u64,
     /// IDs der Vorderseiten, die auf ihre Rückseiten warten (Duplex in zwei Durchgängen).
     pending_fronts: Vec<u64>,
@@ -257,6 +260,7 @@ impl ScanApp {
             advanced: Vec::new(),
             pages: Vec::new(),
             selected_page: None,
+            marked: Default::default(),
             next_page_id: 1,
             pending_fronts: Vec::new(),
             undo: Vec::new(),
@@ -897,6 +901,7 @@ impl ScanApp {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        self.marked.clear();
         self.pages = snapshot.pages;
         self.selected_page = snapshot.selected_page;
         self.pending_fronts = snapshot.pending_fronts;
@@ -933,18 +938,49 @@ impl ScanApp {
         }
     }
 
+    fn page_ids(&self) -> Vec<u64> {
+        self.pages.iter().map(|page| page.id).collect()
+    }
+
+    /// The pages an action applies to: those picked together, or the selected one.
+    fn target_pages(&self) -> Vec<usize> {
+        crate::selection::targets(&self.marked, self.selected_page, &self.page_ids())
+    }
+
+    /// A click on a page; Ctrl and Shift pick several (see `selection::click`).
+    fn click_page(&mut self, index: usize, modifiers: egui::Modifiers) {
+        let ids = self.page_ids();
+        crate::selection::click(
+            &mut self.marked,
+            &mut self.selected_page,
+            &ids,
+            index,
+            modifiers.command,
+            modifiers.shift,
+        );
+    }
+
+    fn select_all(&mut self) {
+        if self.pages.len() > 1 {
+            self.marked = self.page_ids().into_iter().collect();
+        }
+    }
+
     fn rotate_selected(&mut self, clockwise: bool) {
-        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+        let targets = self.target_pages();
+        if targets.is_empty() {
             return;
-        };
+        }
         self.checkpoint();
-        let page = &mut self.pages[index];
-        page.image = Arc::new(if clockwise {
-            page.image.rotate90()
-        } else {
-            page.image.rotate270()
-        });
-        page.texture = None;
+        for index in targets {
+            let page = &mut self.pages[index];
+            page.image = Arc::new(if clockwise {
+                page.image.rotate90()
+            } else {
+                page.image.rotate270()
+            });
+            page.texture = None;
+        }
     }
 
     fn select_neighbour(&mut self, step: isize) {
@@ -954,31 +990,46 @@ impl ScanApp {
         let last = self.pages.len() as isize - 1;
         let index = self.selected_page.map_or(0, |i| i as isize + step);
         self.selected_page = Some(index.clamp(0, last) as usize);
+        self.marked.clear();
     }
 
     fn delete_selected(&mut self) {
-        if let Some(index) = self.selected_page {
-            if index < self.pages.len() {
-                self.checkpoint();
-                self.pages.remove(index);
-                self.selected_page = if self.pages.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.pages.len() - 1))
-                };
-            }
-        }
+        let targets = self.target_pages();
+        let Some(&first) = targets.first() else {
+            return;
+        };
+        self.checkpoint();
+        let mut index = 0;
+        self.pages.retain(|_| {
+            index += 1;
+            !targets.contains(&(index - 1))
+        });
+        self.marked.clear();
+        self.selected_page = if self.pages.is_empty() {
+            None
+        } else {
+            Some(first.min(self.pages.len() - 1))
+        };
     }
 
+    /// Moves the page at `from` to where the page at `to` is; a page of the group picked
+    /// together takes the whole group along.
     fn move_page(&mut self, from: usize, to: usize) {
         if from == to || from >= self.pages.len() {
             return;
         }
+        let moving = match self.target_pages() {
+            group if group.contains(&from) => group,
+            _ => vec![from],
+        };
+        if moving.contains(&to) {
+            return;
+        }
         self.checkpoint();
-        let page = self.pages.remove(from);
-        let to = to.min(self.pages.len());
-        self.pages.insert(to, page);
-        self.selected_page = Some(to);
+        let (pages, landed) =
+            crate::selection::move_group(std::mem::take(&mut self.pages), &moving, to);
+        self.pages = pages;
+        self.selected_page = Some(landed);
     }
 
     fn page_texture(&mut self, ctx: &egui::Context, index: usize) -> Option<egui::TextureHandle> {
@@ -1260,20 +1311,32 @@ impl ScanApp {
 
     /// Straightens the selected page (as the scan does when that is switched on).
     fn straighten_selected(&mut self) {
-        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
-            return;
-        };
-        let skew = crate::image_ops::skew_degrees(&self.pages[index].image);
-        if skew == 0.0 {
-            self.status = t("The page is straight.").into();
+        let tilted: Vec<(usize, f32)> = self
+            .target_pages()
+            .into_iter()
+            .map(|index| {
+                (
+                    index,
+                    crate::image_ops::skew_degrees(&self.pages[index].image),
+                )
+            })
+            .filter(|(_, skew)| *skew != 0.0)
+            .collect();
+        if tilted.is_empty() {
+            self.status = t("Nothing to straighten.").into();
             return;
         }
         self.checkpoint();
-        let page = &mut self.pages[index];
-        page.image = Arc::new(crate::image_ops::rotate(&page.image, -skew));
-        page.ink = crate::scanner::blank::ink_fraction(&page.image);
-        page.texture = None;
-        self.status = tf!("Straightened by {}°.", format!("{:.1}", skew.abs()));
+        for &(index, skew) in &tilted {
+            let page = &mut self.pages[index];
+            page.image = Arc::new(crate::image_ops::rotate(&page.image, -skew));
+            page.ink = crate::scanner::blank::ink_fraction(&page.image);
+            page.texture = None;
+        }
+        self.status = match tilted[..] {
+            [(_, skew)] => tf!("Straightened by {}°.", format!("{:.1}", skew.abs())),
+            _ => tf!("{} pages straightened.", tilted.len()),
+        };
     }
 
     fn sync_config(&mut self) {
@@ -1442,6 +1505,8 @@ impl ScanApp {
             if self.scanning {
                 self.cancel_scan();
             }
+        } else if pressed(cmd, Key::A) {
+            self.select_all();
         } else if pressed(Modifiers::NONE, Key::F5) {
             self.reload_devices();
         } else if pressed(Modifiers::NONE, Key::Delete) {
@@ -2053,6 +2118,13 @@ impl ScanApp {
                         .size(11.0)
                         .color(MUTED),
                 );
+                if self.marked.len() > 1 {
+                    ui.label(
+                        RichText::new(tf!("{} selected", self.marked.len()))
+                            .size(11.0)
+                            .color(ACCENT),
+                    );
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::RotateRight, t("Rotate clockwise (R)")) {
                         self.rotate_selected(true);
@@ -2240,12 +2312,15 @@ impl ScanApp {
                             continue;
                         };
                         let selected = self.selected_page == Some(index);
+                        let marked = self.marked.contains(&self.pages[index].id);
                         let id = Id::unique(("filmstrip", self.pages[index].id));
                         ui.dnd_drag_source(id, index, |ui| {
                             let frame = Frame::new()
-                                .fill(CARD_HIGH)
+                                .fill(if marked { ACCENT_DARK } else { CARD_HIGH })
                                 .stroke(if selected {
                                     Stroke::new(2.0, ACCENT)
+                                } else if marked {
+                                    Stroke::new(1.0, ACCENT)
                                 } else {
                                     Stroke::new(1.0, BORDER)
                                 })
@@ -2280,15 +2355,15 @@ impl ScanApp {
                                 )
                                 .clicked()
                             {
-                                select = Some(index);
+                                select = Some((index, ui.input(|i| i.modifiers)));
                             }
                         });
                         ui.add_space(6.0);
                     }
                 });
             });
-        if let Some(index) = select {
-            self.selected_page = Some(index);
+        if let Some((index, modifiers)) = select {
+            self.click_page(index, modifiers);
         }
         if let Some((from, to)) = move_to {
             self.move_page(from, to);
@@ -2348,18 +2423,22 @@ impl ScanApp {
                                                     continue;
                                                 };
                                                 let selected = self.selected_page == Some(index);
+                                                let marked =
+                                                    self.marked.contains(&self.pages[index].id);
                                                 let id = Id::unique(("grid", self.pages[index].id));
                                                 ui.dnd_drag_source(id, index, |ui| {
                                                     let (_, dropped) = ui
                                                         .dnd_drop_zone::<usize, _>(
                                                             Frame::new()
-                                                                .fill(if selected {
+                                                                .fill(if selected || marked {
                                                                     ACCENT_DARK
                                                                 } else {
                                                                     INPUT
                                                                 })
                                                                 .stroke(if selected {
                                                                     Stroke::new(2.0, ACCENT)
+                                                                } else if marked {
+                                                                    Stroke::new(1.0, ACCENT)
                                                                 } else {
                                                                     Stroke::new(1.0, BORDER_SOFT)
                                                                 })
@@ -2419,7 +2498,8 @@ impl ScanApp {
                                                         )
                                                         .clicked()
                                                     {
-                                                        self.selected_page = Some(index);
+                                                        let modifiers = ui.input(|i| i.modifiers);
+                                                        self.click_page(index, modifiers);
                                                     }
                                                 });
                                                 ui.add_space(10.0);
@@ -2773,6 +2853,8 @@ impl ScanApp {
                             ("Esc".to_string(), t("Stop scan")),
                             (format!("{ctrl}+S"), t("Save as PDF")),
                             (t("Left / Right").to_string(), t("Previous / next page")),
+                            (format!("{ctrl}+{} / {shift}+{}", t("click"), t("click")), t("Pick several pages")),
+                            (format!("{ctrl}+A"), t("Pick all pages")),
                             (format!("R / {shift}+R"), t("Rotate page")),
                             (t("Del").to_string(), t("Delete page")),
                             (format!("{ctrl}+Z / {ctrl}+Y"), t("Undo / redo")),
