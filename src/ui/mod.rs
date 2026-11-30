@@ -4789,7 +4789,8 @@ mod accessibility {
             dpi: 100,
         };
         app.on_scan_finished(PendingScan::None, vec![page(30), page(250)]);
-        app.archive.add("/scans/invoice.pdf".into(), 0, "Invoice 2026");
+        app.archive
+            .add("/scans/invoice.pdf".into(), 0, "Invoice 2026");
         let mut frame = eframe::Frame::_new_kittest();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
