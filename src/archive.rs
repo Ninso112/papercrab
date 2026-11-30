@@ -2,6 +2,8 @@
 //! an existing PDF with `pdftotext`), kept in `~/.local/share/papercrab/archive.json`. The
 //! search looks for every word typed in a document's name and text.
 
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -142,6 +144,154 @@ fn snippet(text: &str, word: &str) -> String {
     let before = if start > 0 { "…" } else { "" };
     let after = if end < text.len() { "…" } else { "" };
     format!("{before}{flat}{after}")
+}
+
+/// The words of a text, lower case, letters and digits only.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// What two texts are compared by: every run of three words, and the numbers in them.
+struct Fingerprint {
+    runs: HashSet<u64>,
+    numbers: HashSet<String>,
+    words: usize,
+}
+
+fn fingerprint(text: &str) -> Fingerprint {
+    let words = words(text);
+    let runs = words
+        .windows(3)
+        .map(|run| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            run.hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    // Amounts, dates, invoice and customer numbers: what tells two letters of the same kind
+    // apart. Short numbers (page 1, line 2) don't.
+    let numbers = words
+        .iter()
+        .filter(|w| w.len() >= 3 && w.chars().all(|c| c.is_ascii_digit()))
+        .cloned()
+        .collect();
+    Fingerprint {
+        runs,
+        numbers,
+        words: words.len(),
+    }
+}
+
+fn overlap<T: Eq + Hash>(a: &HashSet<T>, b: &HashSet<T>) -> f64 {
+    let union = a.union(b).count();
+    if union == 0 {
+        return 1.0;
+    }
+    a.intersection(b).count() as f64 / union as f64
+}
+
+/// Whether two texts are the same document read twice: nearly the same words in the same
+/// order, and nearly the same numbers. Two invoices from the same sender share their words,
+/// but not their dates, amounts and numbers. Texts too short to tell are never the same.
+fn same_document(a: &Fingerprint, b: &Fingerprint) -> bool {
+    const MIN_WORDS: usize = 40;
+    a.words >= MIN_WORDS
+        && b.words >= MIN_WORDS
+        && overlap(&a.runs, &b.runs) >= 0.75
+        && overlap(&a.numbers, &b.numbers) >= 0.8
+}
+
+impl Archive {
+    /// Another document in the archive that is the same as the one at `index`: scanned or
+    /// added twice.
+    pub fn duplicate_of(&self, index: usize) -> Option<usize> {
+        let this = fingerprint(&self.entries[index].text);
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .find(|(_, entry)| same_document(&this, &fingerprint(&entry.text)))
+            .map(|(other, _)| other)
+    }
+
+    /// For each document, another one that is the same (scanned or added twice).
+    pub fn duplicates(&self) -> Vec<Option<usize>> {
+        let prints: Vec<Fingerprint> = self.entries.iter().map(|e| fingerprint(&e.text)).collect();
+        (0..prints.len())
+            .map(|i| {
+                (0..prints.len()).find(|&j| {
+                    // Only texts of about the same length can be the same.
+                    let (a, b) = (prints[i].words as f64, prints[j].words as f64);
+                    j != i
+                        && (a - b).abs() <= a.max(b) * 0.3
+                        && same_document(&prints[i], &prints[j])
+                })
+            })
+            .collect()
+    }
+
+    /// The documents that have no text yet.
+    pub fn without_text(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .filter(|e| e.text.trim().is_empty() && e.path.exists())
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// Updates a document's text, keeping where it is in the list.
+    pub fn set_text(&mut self, path: &Path, text: &str) {
+        if let Some(index) = self.entries.iter().position(|e| e.path == path) {
+            self.entries[index].text = cut(text.trim(), MAX_TEXT).to_string();
+            self.haystacks[index] = haystack(&self.entries[index]);
+        }
+    }
+}
+
+/// Adds a text layer to a PDF that has none, in place, and returns the text. The searchable
+/// version is written next to it first and only then takes the old file's place, so the
+/// PDF is never lost half way. Pages that have text already are left as they are.
+pub fn make_searchable(pdf: &Path, language: &str) -> Result<String, String> {
+    let dir = pdf.parent().unwrap_or(Path::new("."));
+    let name = pdf
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = dir.join(format!(".{name}.papercrab-ocr.pdf"));
+    let sidecar = dir.join(format!(".{name}.papercrab-ocr.txt"));
+    let out = crate::command("ocrmypdf")
+        .args([
+            "--skip-text",
+            "--output-type",
+            "pdf",
+            "--language",
+            language,
+            "--sidecar",
+        ])
+        .arg(&sidecar)
+        .arg(pdf)
+        .arg(&temp)
+        .output();
+    let text = std::fs::read_to_string(&sidecar).unwrap_or_default();
+    let _ = std::fs::remove_file(&sidecar);
+    let result = match out {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(crate::i18n::t("Making PDFs searchable needs ocrmypdf.").to_string())
+        }
+        Err(e) => Err(e.to_string()),
+        // 6: the PDF had text already; nothing to replace.
+        Ok(out) if out.status.code() == Some(6) => Ok(()),
+        Ok(out) if !out.status.success() => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(err.lines().last().unwrap_or("").trim().to_string())
+        }
+        Ok(_) => std::fs::rename(&temp, pdf).map_err(|e| e.to_string()),
+    };
+    let _ = std::fs::remove_file(&temp);
+    result.map(|()| text)
 }
 
 /// The text of a PDF, read by `pdftotext` (poppler); empty for a PDF without text.
@@ -286,6 +436,96 @@ mod tests {
         assert!(Archive::load(&dir.join("none.json")).entries.is_empty());
         std::fs::write(&file, b"[{").unwrap();
         assert!(Archive::load(&file).entries.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A letter as OCR might read it, with the date, number and amount given.
+    fn letter(date: &str, number: &str, amount: &str, noise: bool) -> String {
+        let body = "Stadtwerke Musterstadt GmbH Musterstraße 12 12345 Musterstadt \
+            Sehr geehrte Damen und Herren, für den Abrechnungszeitraum stellen wir Ihnen die \
+            folgenden Leistungen in Rechnung. Bitte überweisen Sie den Betrag bis zum genannten \
+            Datum auf das unten angegebene Konto. Strom Grundpreis Strom Verbrauch Gesamtbetrag \
+            Mit freundlichen Grüßen Ihre Stadtwerke Musterstadt Kundenservice Telefon Montag \
+            bis Freitag erreichbar Bankverbindung Sparkasse Musterstadt";
+        let body = if noise {
+            // A second scan: a few words read differently.
+            body.replace("Leistungen", "Leistunqen")
+                .replace("Konto", "K0nto")
+        } else {
+            body.to_string()
+        };
+        format!("{date} Rechnung Nr. {number} {body} {amount} EUR Kundennummer 4711")
+    }
+
+    #[test]
+    fn the_same_letter_twice_is_a_duplicate_but_next_months_is_not() {
+        let mut a = Archive::default();
+        a.add(
+            "/scans/march.pdf".into(),
+            1,
+            &letter("12.03.2026", "2026-00417", "156,34", false),
+        );
+        a.add(
+            "/scans/april.pdf".into(),
+            2,
+            &letter("12.04.2026", "2026-00532", "149,10", false),
+        );
+        a.add(
+            "/scans/march-again.pdf".into(),
+            3,
+            &letter("12.03.2026", "2026-00417", "156,34", true),
+        );
+        a.add("/scans/short.pdf".into(), 4, "Rechnung 2026");
+        a.add("/scans/short-again.pdf".into(), 5, "Rechnung 2026");
+        let name = |i: Option<usize>| i.map(|i| a.entries[i].path.display().to_string());
+        let index = |p: &str| {
+            a.entries
+                .iter()
+                .position(|e| e.path == Path::new(p))
+                .unwrap()
+        };
+
+        assert_eq!(
+            name(a.duplicate_of(index("/scans/march-again.pdf"))).as_deref(),
+            Some("/scans/march.pdf")
+        );
+        assert_eq!(
+            name(a.duplicate_of(index("/scans/march.pdf"))).as_deref(),
+            Some("/scans/march-again.pdf")
+        );
+        // Next month's invoice shares the words, not the numbers.
+        assert_eq!(a.duplicate_of(index("/scans/april.pdf")), None);
+        // Too short to tell.
+        assert_eq!(a.duplicate_of(index("/scans/short.pdf")), None);
+
+        let all = a.duplicates();
+        assert_eq!(all.iter().filter(|d| d.is_some()).count(), 2);
+        assert_eq!(all[index("/scans/april.pdf")], None);
+    }
+
+    #[test]
+    fn documents_without_text_are_listed_and_get_theirs() {
+        let dir = crate::scanner::scan::make_temp_dir().unwrap();
+        let (with, without, gone) = (
+            dir.join("with.pdf"),
+            dir.join("without.pdf"),
+            dir.join("gone.pdf"),
+        );
+        std::fs::write(&with, b"").unwrap();
+        std::fs::write(&without, b"").unwrap();
+        let mut a = Archive::default();
+        a.add(with.clone(), 1, "Text");
+        a.add(without.clone(), 2, "  ");
+        a.add(gone, 3, "");
+        assert_eq!(
+            a.without_text(),
+            vec![without.clone()],
+            "missing files are left out"
+        );
+        a.set_text(&without, "Jetzt mit Text");
+        assert!(a.without_text().is_empty());
+        assert_eq!(a.search("jetzt").len(), 1);
+        assert_eq!(a.entries[1].path, without, "keeps its place");
         let _ = std::fs::remove_dir_all(dir);
     }
 

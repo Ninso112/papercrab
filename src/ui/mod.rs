@@ -151,6 +151,9 @@ type PdfResult = Result<PdfDone, String>;
 /// Existing PDFs read for the archive: each one's path, date and text, and what failed.
 type ArchiveAdded = (Vec<(PathBuf, i64, String)>, Vec<String>);
 
+/// One archived PDF made searchable: its path, and its text or why not.
+type ArchiveOcrResult = (PathBuf, Result<String, String>);
+
 /// A finished PDF job.
 struct PdfDone {
     message: String,
@@ -257,6 +260,16 @@ pub struct ScanApp {
     archive_query: String,
     /// Reading existing PDFs into the archive: their path, date and text, and what failed.
     archive_job: Option<Receiver<ArchiveAdded>>,
+    /// For each archived document, another that is the same; worked out when the archive is
+    /// shown and forgotten when it changes.
+    archive_duplicates: Option<Vec<Option<usize>>>,
+    archive_only_duplicates: bool,
+    /// Making archived PDFs without text searchable: asked first, then one result per file
+    /// (its path and text, or why not), out of how many.
+    archive_ocr_ask: bool,
+    archive_ocr: Option<(Receiver<ArchiveOcrResult>, usize, usize)>,
+    /// Something to know that is no error (an info banner above the view).
+    notice: Option<String>,
     /// Whether the window has the focus; notifications only come when it hasn't.
     focused: bool,
     /// How many copies the copier and Print make.
@@ -368,6 +381,11 @@ impl ScanApp {
             archive: Default::default(),
             archive_query: String::new(),
             archive_job: None,
+            archive_duplicates: None,
+            archive_only_duplicates: false,
+            archive_ocr_ask: false,
+            archive_ocr: None,
+            notice: None,
             focused: true,
             copies: 1,
             printers: if crate::outbox::CAN_PRINT && screenshot_path.is_none() {
@@ -578,6 +596,44 @@ impl ScanApp {
             Some(true) => self.restore_session(),
             Some(false) => self.discard_session(),
             None => {}
+        }
+    }
+
+    /// Asks before archived PDFs are replaced by searchable versions.
+    fn archive_ocr_question_ui(&mut self, ctx: &egui::Context) {
+        if !self.archive_ocr_ask {
+            return;
+        }
+        let count = self.archive.without_text().len();
+        let mut answer = None;
+        egui::Modal::new(Id::unique("archive-ocr-question")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(
+                RichText::new(tf!("Make {} PDF(s) searchable?", count))
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            wrapped_label(
+                ui,
+                RichText::new(t("Papercrab reads their text and replaces each file with a searchable version. The pages look the same; only a text layer is added. It can take a minute per document."))
+                    .color(MUTED),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary(t("Make searchable"))).clicked() {
+                    answer = Some(true);
+                }
+                if ui.add(theme::secondary(t("Cancel"))).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(go) = answer {
+            self.archive_ocr_ask = false;
+            if go {
+                self.start_archive_ocr();
+            }
         }
     }
 
@@ -1642,8 +1698,30 @@ impl ScanApp {
                 self.status = message;
                 if !kept.is_empty() {
                     let now = chrono::Utc::now().timestamp();
+                    let count = kept.len();
                     for (path, text) in kept {
                         self.archive.add(path, now, &text);
+                    }
+                    // Newest first: the ones just added are at the top.
+                    let twins: Vec<String> = (0..count)
+                        .filter_map(|i| self.archive.duplicate_of(i))
+                        .map(|twin| {
+                            let entry = &self.archive.entries[twin];
+                            let date = chrono::DateTime::from_timestamp(entry.saved, 0)
+                                .map(|d| {
+                                    d.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d")
+                                        .to_string()
+                                })
+                                .unwrap_or_default();
+                            format!("{} ({date})", entry.path.display())
+                        })
+                        .collect();
+                    if !twins.is_empty() {
+                        self.notice = Some(tf!(
+                            "This looks like a document you saved before: {}",
+                            twins.join(", ")
+                        ));
                     }
                     self.save_archive();
                 }
@@ -1732,7 +1810,64 @@ impl ScanApp {
         }
     }
 
+    /// Makes every archived PDF without text searchable, one after the other.
+    fn start_archive_ocr(&mut self) {
+        let files = self.archive.without_text();
+        if files.is_empty() || self.archive_ocr.is_some() {
+            return;
+        }
+        let total = files.len();
+        let language = self.ocr_language.clone();
+        let (send, results) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for file in files {
+                let result = crate::archive::make_searchable(&file, &language);
+                if send.send((file, result)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.archive_ocr = Some((results, total, 0));
+    }
+
+    fn poll_archive_ocr(&mut self) {
+        let Some((results, total, done)) = &mut self.archive_ocr else {
+            return;
+        };
+        let mut finished = Vec::new();
+        while let Ok(result) = results.try_recv() {
+            *done += 1;
+            finished.push(result);
+        }
+        let (total, done) = (*total, *done);
+        let mut failed = Vec::new();
+        for (path, result) in finished {
+            match result {
+                Ok(text) => self.archive.set_text(&path, &text),
+                Err(error) => failed.push(format!("{}: {error}", path.display())),
+            }
+        }
+        if done > 0 {
+            self.save_archive();
+        }
+        if !failed.is_empty() {
+            self.error = Some(tf!(
+                "{} PDF(s) could not be made searchable: {}",
+                failed.len(),
+                failed.join("; ")
+            ));
+        }
+        if done >= total {
+            self.archive_ocr = None;
+            self.status = tf!("{} PDF(s) made searchable.", total);
+            self.notify(t("Done"), &self.status.clone());
+        } else {
+            self.status = tf!("Making PDFs searchable: {} of {}…", done + 1, total);
+        }
+    }
+
     fn save_archive(&mut self) {
+        self.archive_duplicates = None;
         if let Some(path) = &self.archive_path {
             if let Err(error) = self.archive.save(path) {
                 self.error = Some(format!("{}: {error}", path.display()));
@@ -1809,13 +1944,19 @@ impl ScanApp {
             ui.set_width(ui.available_width());
             ui.set_height((height - 32.0).max(0.0));
             ui.horizontal(|ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.archive_query)
-                        .desired_width((ui.available_width() - 200.0).max(160.0))
-                        .hint_text(t("Search names and text, e.g. invoice 2026")),
-                );
-                named(field, egui::Role::SearchInput, t("Search the archive"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let without_text = self.archive.without_text().len();
+                    if without_text > 0
+                        && ui
+                            .add_enabled(
+                                self.archive_ocr.is_none(),
+                                theme::secondary(&tf!("Make {} searchable…", without_text)),
+                            )
+                            .on_hover_text(t("Reads the text of the PDFs that have none yet (needs ocrmypdf)."))
+                            .clicked()
+                    {
+                        self.archive_ocr_ask = true;
+                    }
                     if ui
                         .add_enabled(self.archive_job.is_none(), theme::secondary(t("Add a folder…")))
                         .on_hover_text(t("Adds the PDFs in a folder, and the folders in it, with their text (needs pdftotext)."))
@@ -1823,15 +1964,38 @@ impl ScanApp {
                     {
                         self.add_folder_to_archive();
                     }
+                    // Placed last, right to left: the field takes what the buttons leave.
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.archive_query)
+                            .desired_width(ui.available_width().max(160.0))
+                            .hint_text(t("Search names and text, e.g. invoice 2026")),
+                    );
+                    named(field, egui::Role::SearchInput, t("Search the archive"));
                 });
             });
             ui.add_space(10.0);
-            let hits = self.archive.search(&self.archive_query);
-            ui.label(
-                RichText::new(tf!("{} of {} document(s)", hits.len(), self.archive.entries.len()))
-                    .size(10.5)
-                    .color(MUTED),
-            );
+            let duplicates = self
+                .archive_duplicates
+                .get_or_insert_with(|| self.archive.duplicates())
+                .clone();
+            let mut hits = self.archive.search(&self.archive_query);
+            if self.archive_only_duplicates {
+                hits.retain(|hit| duplicates[hit.index].is_some());
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tf!("{} of {} document(s)", hits.len(), self.archive.entries.len()))
+                        .size(10.5)
+                        .color(MUTED),
+                );
+                let twins = duplicates.iter().filter(|d| d.is_some()).count();
+                if twins > 0 {
+                    ui.checkbox(
+                        &mut self.archive_only_duplicates,
+                        tf!("Only possible duplicates ({})", twins),
+                    );
+                }
+            });
             ui.add_space(6.0);
             if self.archive.entries.is_empty() {
                 ui.add_space(30.0);
@@ -1880,6 +2044,18 @@ impl ScanApp {
                                     ui.label(RichText::new(&date).size(10.5).color(MUTED));
                                     if !there {
                                         ui.label(RichText::new(t("moved or deleted")).size(10.5).color(YELLOW));
+                                    }
+                                    if let Some(twin) = duplicates[hit.index] {
+                                        let twin = self.archive.entries[twin]
+                                            .path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        ui.label(
+                                            RichText::new(tf!("same as {}", twin))
+                                                .size(10.5)
+                                                .color(YELLOW),
+                                        );
                                     }
                                 });
                                 if !hit.snippet.is_empty() {
@@ -2408,6 +2584,7 @@ impl ScanApp {
             || self.import_job.is_some()
             || self.text_job.is_some()
             || self.archive_job.is_some()
+            || self.archive_ocr.is_some()
     }
 }
 
@@ -2422,6 +2599,7 @@ impl eframe::App for ScanApp {
         self.poll_import();
         self.poll_text_job();
         self.poll_archive_job();
+        self.poll_archive_ocr();
         self.poll_session();
         self.sync_session();
         self.handle_close(&ctx);
@@ -2469,6 +2647,12 @@ impl eframe::App for ScanApp {
                 self.header_ui(ui);
                 ui.add_space(12.0);
                 self.restore_banner(ui);
+                if let Some(notice) = self.notice.clone() {
+                    if notice_banner(ui, &notice) {
+                        self.notice = None;
+                    }
+                    ui.add_space(12.0);
+                }
                 if let Some(error) = &self.error {
                     error_banner(ui, error);
                     ui.add_space(12.0);
@@ -2497,6 +2681,7 @@ impl eframe::App for ScanApp {
 
         self.windows_ui(&ctx);
         self.close_question_ui(&ctx);
+        self.archive_ocr_question_ui(&ctx);
         self.handle_screenshot(&ctx);
     }
 }
@@ -4614,6 +4799,27 @@ fn status_pill(ui: &mut egui::Ui, color: Color32, background: Color32, text: &st
 
 fn wrapped_label(ui: &mut egui::Ui, text: RichText) {
     ui.add(egui::Label::new(text).wrap());
+}
+
+/// Something to know that is no error; true when it was dismissed.
+fn notice_banner(ui: &mut egui::Ui, message: &str) -> bool {
+    let mut dismissed = false;
+    Frame::new()
+        .fill(ACCENT_DARK)
+        .stroke(Stroke::new(1.0, ACCENT))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    dismissed = ui.small_button("×").on_hover_text(t("Dismiss")).clicked();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        wrapped_label(ui, RichText::new(message).size(11.5));
+                    });
+                });
+            });
+        });
+    dismissed
 }
 
 fn error_banner(ui: &mut egui::Ui, message: &str) {

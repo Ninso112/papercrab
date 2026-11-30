@@ -330,3 +330,37 @@ fn properties_password_and_text_with_the_real_tools() {
     assert!(text.contains("Stadtwerke Musterstadt"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A PDF without text gets one in place, through the real ocrmypdf: same file, now
+/// searchable, nothing left beside it. A file that isn't a PDF stays as it was.
+#[test]
+#[ignore = "needs ocrmypdf with German and pdftotext"]
+fn an_archived_pdf_is_made_searchable_in_place() {
+    let dir = make_temp_dir().unwrap();
+    let letter = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/letter_de.png"
+    ))
+    .unwrap();
+    let pdf = dir.join("Brief.pdf");
+    create_pdf(&[(letter, 150)], &pdf, &PdfOptions::default()).unwrap();
+    assert!(crate::archive::pdf_text(&pdf).unwrap().trim().is_empty());
+
+    let text = crate::archive::make_searchable(&pdf, "deu").unwrap();
+    assert!(text.contains("Musterstadt"), "{text}");
+    assert!(crate::archive::pdf_text(&pdf)
+        .unwrap()
+        .contains("Musterstadt"));
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(left, ["Brief.pdf"], "no temporary files left");
+
+    let broken = dir.join("broken.pdf");
+    std::fs::write(&broken, b"not a pdf").unwrap();
+    assert!(crate::archive::make_searchable(&broken, "deu").is_err());
+    assert_eq!(std::fs::read(&broken).unwrap(), b"not a pdf");
+    let _ = std::fs::remove_dir_all(dir);
+}
