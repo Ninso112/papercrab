@@ -42,13 +42,16 @@ Then run the app and try what you changed, with a real scanner if it's about sca
 ```
 src/
   main.rs          # startup, --screenshot, --version
+  archive.rs       # the searchable list of saved PDFs
   i18n.rs          # texts: t("English") looked up in locales/<code>.toml
   image_ops.rs     # straighten, trim dark borders, brightness and contrast
   import.rs        # pages from image files and PDFs
   selection.rs     # picking several pages (Ctrl+click, Shift+click)
+  session.rs       # the stack kept on disk, offered again after a crash
   zoom.rs          # the zoomed view on a page in the preview
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
+  outbox.rs        # printing (CUPS) and handing PDFs to the mail program
   pdf.rs           # PDF writer, ocrmypdf, Paperless, tools check
   update.rs        # stable/nightly updates from GitHub releases
   e2e_tests.rs     # end-to-end tests against SANE's virtual scanner
@@ -80,6 +83,7 @@ macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 - **No device-specific code.** Devices and their options are read at runtime. When a scanner isn't recognized, improve the heuristics in `src/scanner/options.rs` and add its `scanimage -A` output to `tests/fixtures/` with a test, rather than matching its name.
 - **Scanner access goes through `ScannerBackend`** (`src/scanner/backend.rs`), so the GUI doesn't depend on `scanimage`.
 - **Text people see goes through translations:** write it in English as `t("Scan")`, or `tf!("Page {} of {}", page, count)` with values, and add the German line to `locales/de.toml`. See [Translating Papercrab](TRANSLATING.md).
+- **Every control needs a name** for screen readers: a visible label tied to it (`labelled_by`), or `named(…)` for drawn ones. `cargo test` runs the whole app without a window and fails for any control without one.
 - **The window never waits.** Scanning, device search, PDFs and updates run in background threads; the UI polls for the result.
 - **Tests help.** A new parser or heuristic is easier to review with a small test next to it that fails if it breaks.
 - **Comments say why**, not what the next line does.
