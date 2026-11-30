@@ -55,8 +55,32 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --all-targets -- -D warnings
 
+  # The same checks on Windows and macOS. On Windows that includes the WIA scanner script
+  # (src/scanner/wia.ps1) running for real: it finds no scanner on the runner, without errors.
+  windows-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+
   # The real tools instead of fixtures: scans from SANE's virtual `test` device through
-  # scanimage (flatbed, a feeder stack that runs empty, cancelling), then img2pdf and
+  # scanimage (flatbed, a feeder stack that runs empty, cancelling), then our PDF writer and
   # ocrmypdf. Then linux/install.sh installs the app, which starts on a virtual display.
   end-to-end:
     runs-on: ubuntu-latest
@@ -70,7 +94,7 @@ jobs:
       - name: Install libraries and scanning tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y $GUI_LIBS sane-utils img2pdf ocrmypdf tesseract-ocr-deu xvfb libgl1-mesa-dri libxkbcommon-x11-0
+          sudo apt-get install -y $GUI_LIBS sane-utils ocrmypdf tesseract-ocr-deu xvfb libgl1-mesa-dri libxkbcommon-x11-0
 
       # SANE's test backend is off by default; a config dir of our own turns on only it.
       - name: Enable the SANE test device

@@ -29,10 +29,10 @@ pub enum ScanError {
     #[error("{}{}", crate::i18n::t("Device busy or unreachable: ", "Gerät belegt oder nicht erreichbar: "), .0)]
     DeviceBusy(String),
 
-    #[error("{}{}", crate::i18n::t("scanimage error: ", "scanimage-Fehler: "), .0)]
-    Scanimage(String),
+    #[error("{}{}", crate::i18n::t("Scanner error: ", "Scannerfehler: "), .0)]
+    Scanner(String),
 
-    #[error("{}", tf!("Program '{}' not found. Please install it (Arch: pacman -S {}).", "Programm '{}' nicht gefunden. Bitte installieren (Arch: pacman -S {}).", .0, .1))]
+    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", "Programm '{}' nicht gefunden. Bitte installieren (Paket {}).", .0, .1))]
     ToolMissing(String, String),
 
     #[error("{}{}", crate::i18n::t("I/O error: ", "Ein-/Ausgabefehler: "), .0)]
@@ -49,11 +49,8 @@ impl ScanError {
 /// Fehler beim PDF-Erstellen.
 #[derive(Debug, Error)]
 pub enum PdfError {
-    #[error("{}", tf!("Program '{}' not found. Please install it (Arch: pacman -S {}).", "Programm '{}' nicht gefunden. Bitte installieren (Arch: pacman -S {}).", .0, .1))]
+    #[error("{}", tf!("Program '{}' not found. Please install it (package {}).", "Programm '{}' nicht gefunden. Bitte installieren (Paket {}).", .0, .1))]
     ToolMissing(String, String),
-
-    #[error("{}{}", crate::i18n::t("img2pdf error: ", "img2pdf-Fehler: "), .0)]
-    Img2Pdf(String),
 
     #[error("{}{}", crate::i18n::t("ocrmypdf error: ", "ocrmypdf-Fehler: "), .0)]
     OcrMyPdf(String),
@@ -114,7 +111,7 @@ pub fn classify_scanimage_message(msg: &str) -> ScanError {
     if lower.contains("cancelled") || lower.contains("canceled") || lower.contains("interrupt") {
         return ScanError::Cancelled;
     }
-    ScanError::Scanimage(msg.trim().to_string())
+    ScanError::Scanner(msg.trim().to_string())
 }
 
 #[cfg(test)]

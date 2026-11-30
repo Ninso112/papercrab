@@ -274,6 +274,7 @@ pub fn build_scanimage_args(request: &ScanRequest, format: &str) -> Vec<String> 
 /// sauber aus. SIGKILL nur, wenn es nach 5 s noch läuft.
 fn stop_gently(child: &mut Child) {
     // SAFETY: kill(2) auf die PID unseres eigenen, noch nicht eingesammelten Kindprozesses.
+    #[cfg(unix)]
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }

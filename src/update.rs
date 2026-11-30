@@ -2,17 +2,20 @@
 //!
 //! Stable releases are tagged `v<version>`; nightlies are prereleases tagged
 //! `v<version>-nightly.<date>`, named after the version they lead up to, so a nightly comes
-//! after the last release and before the next one. Only a copy put in place by
-//! `linux/install.sh` (it leaves `install.sh` beside the binary) updates itself: the new
-//! download's own `install.sh --update` installs it, the same way the first install did.
-//! Network and archive work goes through `curl`, `sha256sum` and `tar`, like scanning
-//! goes through `scanimage`.
+//! after the last release and before the next one.
+//!
+//! Only an installed copy updates itself (see `install_dir`): on Linux the new download's own
+//! `install.sh --update` installs it, on macOS the new `Papercrab.app` takes the old one's
+//! place, on Windows the new `papercrab.exe` (the running one is renamed out of the way and
+//! removed at the next start). Downloads go through `curl` and `tar`, which all three ship;
+//! the checksum is checked here.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const RELEASES: &str = "https://api.github.com/repos/Ninso112/papercrab/releases?per_page=30";
 pub const RELEASES_PAGE: &str = "https://github.com/Ninso112/papercrab/releases";
@@ -103,7 +106,7 @@ pub fn pick(
             if prerelease && !(channel == Channel::Nightly && is_nightly(&version)) {
                 return None;
             }
-            let name = format!("papercrab-{version}-linux-{arch}.tar.gz");
+            let name = asset_name(&version, arch);
             let asset = r["assets"]
                 .as_array()?
                 .iter()
@@ -126,9 +129,20 @@ pub fn pick(
     (newer(&best.version, current) || back_to_stable).then_some(best)
 }
 
+/// The download the updater installs on this platform.
+fn asset_name(version: &str, arch: &str) -> String {
+    if cfg!(windows) {
+        format!("papercrab-{version}-windows-{arch}.zip")
+    } else if cfg!(target_os = "macos") {
+        format!("papercrab-{version}-macos-{arch}.tar.gz")
+    } else {
+        format!("papercrab-{version}-linux-{arch}.tar.gz")
+    }
+}
+
 /// Asks GitHub for the release to update to; `None` when this one is up to date.
 pub fn check(channel: Channel) -> Result<Option<Release>, String> {
-    let out = Command::new("curl")
+    let out = crate::command("curl")
         .args([
             "-fsSL",
             "-H",
@@ -154,25 +168,70 @@ pub fn check(channel: Channel) -> Result<Option<Release>, String> {
     ))
 }
 
-/// Where `install.sh` put this copy (it leaves itself beside the binary), so it can update
-/// itself. `None` for a copy run from a build folder or installed some other way.
+/// Where this copy is installed, when it can update itself: on Linux the folder
+/// `install.sh` put it in (it leaves itself there), on macOS the `Papercrab.app` bundle in a
+/// folder the user can write to, on Windows the folder the installer put it in (its
+/// uninstaller is there). `None` for a copy run from a build folder, or installed some
+/// other way.
 pub fn install_dir() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.to_path_buf();
+    if cfg!(windows) {
+        return dir.join("unins000.exe").is_file().then_some(dir);
+    }
+    if cfg!(target_os = "macos") {
+        // Papercrab.app/Contents/MacOS/papercrab
+        let bundle = exe.ancestors().nth(3)?.to_path_buf();
+        let writable = bundle.parent().is_some_and(|parent| {
+            let probe = parent.join(".papercrab-write-test");
+            let ok = std::fs::write(&probe, b"").is_ok();
+            let _ = std::fs::remove_file(&probe);
+            ok
+        });
+        return (bundle.extension()? == "app" && writable).then_some(bundle);
+    }
     dir.join("install.sh").is_file().then_some(dir)
 }
 
-/// Downloads `release`, checks it against GitHub's digest and installs it with its own
-/// `install.sh --update`. The running app keeps going; the new version starts next time.
+/// Removes what the last update on Windows left: the old exe it renamed out of the way.
+pub fn clean_up() {
+    if let Some(dir) = install_dir().filter(|_| cfg!(windows)) {
+        let _ = std::fs::remove_file(dir.join("papercrab.old.exe"));
+        let _ = std::fs::remove_dir_all(dir.join(".update"));
+    }
+}
+
+/// Downloads `release`, checks it against GitHub's digest and installs it over this copy.
+/// The running app keeps going; the new version starts with the next launch.
 pub fn install(release: &Release) -> Result<(), String> {
-    let tmp = crate::scanner::scan::make_temp_dir().map_err(|e| e.to_string())?;
-    let result = download_and_install(release, &tmp);
-    let _ = std::fs::remove_dir_all(&tmp);
+    let dir = install_dir().ok_or("This copy can't update itself.")?;
+    install_into(release, &dir)
+}
+
+pub(crate) fn install_into(release: &Release, dir: &Path) -> Result<(), String> {
+    // Unpacked next to the installed copy, so it moves into place on the same drive.
+    let work = if cfg!(windows) {
+        dir.join(".update")
+    } else if cfg!(target_os = "macos") {
+        dir.with_extension("update")
+    } else {
+        crate::scanner::scan::make_temp_dir().map_err(|e| e.to_string())?
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let result = download(release, &work).and_then(|unpacked| put_in_place(&unpacked, dir));
+    let _ = std::fs::remove_dir_all(&work);
     result
 }
 
-fn download_and_install(release: &Release, tmp: &Path) -> Result<(), String> {
-    let archive = tmp.join("papercrab.tar.gz");
-    run(Command::new("curl")
+/// Downloads and unpacks the release into `work`; returns where it unpacked to.
+fn download(release: &Release, work: &Path) -> Result<PathBuf, String> {
+    let archive = work.join(if cfg!(windows) {
+        "download.zip"
+    } else {
+        "download.tar.gz"
+    });
+    run(crate::command("curl")
         .args(["-fsSL", "-o"])
         .arg(&archive)
         .arg(&release.url))?;
@@ -181,12 +240,12 @@ fn download_and_install(release: &Release, tmp: &Path) -> Result<(), String> {
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
     {
-        let out = Command::new("sha256sum")
-            .arg(&archive)
-            .output()
-            .map_err(|e| format!("sha256sum: {e}"))?;
-        let actual = String::from_utf8_lossy(&out.stdout);
-        if actual.split_whitespace().next() != Some(expected) {
+        let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !actual.eq_ignore_ascii_case(expected) {
             return Err(crate::i18n::t(
                 "The download is damaged (checksum differs). Try again.",
                 "Der Download ist beschädigt (Prüfsumme weicht ab). Bitte erneut versuchen.",
@@ -194,18 +253,65 @@ fn download_and_install(release: &Release, tmp: &Path) -> Result<(), String> {
             .into());
         }
     }
-    run(Command::new("tar")
-        .arg("-xzf")
+    let unpacked = work.join("unpacked");
+    std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+    // tar reads zip files too (bsdtar on Windows and macOS).
+    run(crate::command("tar")
+        .arg("-xf")
         .arg(&archive)
         .arg("-C")
-        .arg(tmp))?;
-    let installer = std::fs::read_dir(tmp)
+        .arg(&unpacked))?;
+    Ok(unpacked)
+}
+
+/// Finds `name` in the unpacked download, at its top or one folder down.
+fn find_in(unpacked: &Path, name: &str) -> Result<PathBuf, String> {
+    let top = unpacked.join(name);
+    if top.exists() {
+        return Ok(top);
+    }
+    std::fs::read_dir(unpacked)
         .map_err(|e| e.to_string())?
         .flatten()
-        .map(|e| e.path().join("install.sh"))
-        .find(|p| p.is_file())
-        .ok_or("install.sh missing in the download")?;
-    run(Command::new("sh").arg(installer).arg("--update"))
+        .map(|e| e.path().join(name))
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("{name} missing in the download"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn put_in_place(unpacked: &Path, _dir: &Path) -> Result<(), String> {
+    run(crate::command("sh")
+        .arg(find_in(unpacked, "install.sh")?)
+        .arg("--update"))
+}
+
+#[cfg(target_os = "macos")]
+fn put_in_place(unpacked: &Path, bundle: &Path) -> Result<(), String> {
+    let new = find_in(unpacked, "Papercrab.app")?;
+    let old = bundle.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(bundle, &old).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&new, bundle) {
+        let _ = std::fs::rename(&old, bundle);
+        return Err(e.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn put_in_place(unpacked: &Path, dir: &Path) -> Result<(), String> {
+    let new = find_in(unpacked, "papercrab.exe")?;
+    let exe = dir.join("papercrab.exe");
+    let old = dir.join("papercrab.old.exe");
+    let _ = std::fs::remove_file(&old);
+    // A running exe can't be replaced, but it can be renamed.
+    std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&new, &exe) {
+        let _ = std::fs::rename(&old, &exe);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 fn run(cmd: &mut Command) -> Result<(), String> {
@@ -226,10 +332,16 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 /// Starts the installed copy again and returns; the caller closes this window.
 pub fn restart(dir: &Path) -> Result<(), String> {
-    Command::new(dir.join("papercrab"))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut open = Command::new("open");
+        open.arg("-n").arg(dir);
+        open
+    } else if cfg!(windows) {
+        Command::new(dir.join("papercrab.exe"))
+    } else {
+        Command::new(dir.join("papercrab"))
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Papercrab for this user: the app in ~/.local/lib/papercrab, a `papercrab` command in
 # ~/.local/bin, and a menu entry with its icon. What it needs to scan and make PDFs (SANE,
-# img2pdf, OCRmyPDF with English and German text recognition) is installed with the system's
+# OCRmyPDF with English and German text recognition) is installed with the system's
 # package manager if it's missing (that step asks for your password).
 #
 # Run it from the extracted download, or straight from the web, which fetches the latest
@@ -70,7 +70,7 @@ fi
 # Tools Papercrab runs, the OCR languages, and libraries the binary needs: what eframe loads
 # at run time (libxkbcommon-x11 on X11, OpenGL) isn't in ldd's list, so ask ldconfig.
 missing=""
-for tool in scanimage img2pdf ocrmypdf; do
+for tool in scanimage ocrmypdf; do
     command -v "$tool" >/dev/null || missing="$missing$tool "
 done
 langs=$(tesseract --list-langs 2>/dev/null || true)
@@ -89,14 +89,14 @@ if [ -n "$missing" ]; then
     echo "Papercrab needs these, which aren't installed: $missing"
     installed=1
     if command -v pacman >/dev/null; then
-        $sudo pacman -S --needed --noconfirm sane sane-airscan img2pdf ocrmypdf tesseract tesseract-data-eng tesseract-data-deu libxkbcommon-x11 libglvnd mesa || installed=0
+        $sudo pacman -S --needed --noconfirm sane sane-airscan ocrmypdf tesseract tesseract-data-eng tesseract-data-deu libxkbcommon-x11 libglvnd mesa || installed=0
     elif command -v apt-get >/dev/null; then
-        $sudo apt-get install -y sane-utils sane-airscan img2pdf ocrmypdf tesseract-ocr-eng tesseract-ocr-deu libxkbcommon-x11-0 libegl1 libgl1 || installed=0
+        $sudo apt-get install -y sane-utils sane-airscan ocrmypdf tesseract-ocr-eng tesseract-ocr-deu libxkbcommon-x11-0 libegl1 libgl1 || installed=0
     else
         installed=0
     fi
     if [ "$installed" = 0 ]; then
-        echo "Couldn't install them: install SANE, img2pdf, OCRmyPDF with Tesseract (English and German)"
+        echo "Couldn't install them: install SANE, OCRmyPDF with Tesseract (English and German)"
         echo "and libxkbcommon-x11 with your package manager, then open Papercrab."
     fi
 fi

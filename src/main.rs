@@ -1,5 +1,8 @@
 //! Papercrab – a slim, generic scanning app for SANE-compatible scanners.
 
+// No console window beside the app on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[macro_use]
 mod i18n;
 mod config;
@@ -21,6 +24,7 @@ use eframe::egui;
 fn main() -> eframe::Result {
     // `--screenshot <file.png>`
     let args: Vec<String> = std::env::args().collect();
+    update::clean_up();
     if args.iter().any(|a| a == "--version") {
         println!("papercrab {}", update::current_version());
         return Ok(());
@@ -33,7 +37,13 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Papercrab")
         .with_inner_size([1100.0, 720.0])
-        .with_min_inner_size([640.0, 420.0]);
+        .with_min_inner_size([640.0, 420.0])
+        .with_icon(
+            eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/logo/hicolor/256x256/apps/papercrab.png"
+            ))
+            .expect("built-in icon is a valid PNG"),
+        );
 
     if screenshot_mode {
         // Ohne Fokus öffnen; nicht in den Weg.
@@ -50,17 +60,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
+    // An app opened from Finder gets a bare PATH, without Homebrew's, where scanimage and
+    // ocrmypdf are.
     #[cfg(target_os = "macos")]
-    let native_options = {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        let mut no = native_options;
-        no.event_loop_builder = Some(Box::new(move |builder| {
-            if screenshot_mode {
-                builder.with_activate_ignoring_other_apps(false);
-            }
-        }));
-        no
-    };
+    {
+        let path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("/opt/homebrew/bin:/usr/local/bin:{path}"));
+    }
 
     eframe::run_native(
         app_name,
@@ -112,4 +118,18 @@ pub fn mark(flag: &Arc<AtomicBool>) {
 
 pub fn is_marked(flag: &Arc<AtomicBool>) -> bool {
     flag.load(Ordering::SeqCst)
+}
+
+/// A command for an external program. On Windows without a console window flashing up, since
+/// the app itself has none.
+pub fn command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }

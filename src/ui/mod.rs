@@ -23,7 +23,6 @@ use crate::scanner::options::{
     classify_color_mode, classify_source_value, ColorMode, DeviceOptions, OptionValue, SourceKind,
 };
 use crate::scanner::scan::{make_temp_dir, spawn_scan, ScanHandle, ScanOutcome, ScannedPage};
-use crate::scanner::scanimage::ScanimageBackend;
 use crate::update::{self, Channel, Release};
 
 use icons::Icon;
@@ -134,7 +133,7 @@ struct Page {
 }
 
 pub struct ScanApp {
-    backend: Arc<ScanimageBackend>,
+    backend: Arc<dyn ScannerBackend>,
 
     devices: Vec<Device>,
     selected_device: Option<String>,
@@ -199,7 +198,7 @@ const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo/hicolor/128x128/apps/p
 impl ScanApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot_path: Option<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
-        let backend = Arc::new(ScanimageBackend::new());
+        let backend = crate::scanner::platform_backend();
         let (config, config_error) = match Config::load() {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(e.to_string())),
@@ -955,15 +954,8 @@ impl ScanApp {
         self.pdf_job = Some(spawn_job(move || {
             let result = (|| {
                 std::fs::create_dir_all(&job_dir).map_err(|e| e.to_string())?;
-                let mut files = Vec::with_capacity(pages.len());
-                for (index, (image, dpi)) in pages.iter().enumerate() {
-                    let stem = job_dir.join(format!("page_{index:04}"));
-                    files.push(
-                        pdf::write_page_image(image, *dpi, &stem).map_err(|e| e.to_string())?,
-                    );
-                }
                 let pdf_path = job_dir.join(&output_name);
-                pdf::create_pdf(&files, &pdf_path, &options).map_err(|e| e.to_string())?;
+                pdf::create_pdf(&pages, &pdf_path, &options).map_err(|e| e.to_string())?;
                 deliver(&pdf_path)
             })();
             let _ = std::fs::remove_dir_all(&job_dir);
@@ -1400,7 +1392,7 @@ impl ScanApp {
                 RichText::new(
                     self.current_device()
                         .map(|device| device.backend.clone())
-                        .unwrap_or_else(|| t("SANE ready", "SANE bereit").into()),
+                        .unwrap_or_else(|| tf!("{} ready", "{} bereit", crate::scanner::SYSTEM)),
                 )
                 .size(10.5)
                 .color(MUTED),
@@ -2308,8 +2300,8 @@ impl ScanApp {
                     wrapped_label(
                         ui,
                         RichText::new(t(
-                            "This copy wasn't installed with install.sh, so it can't update itself. Get the new version here:",
-                            "Diese Kopie wurde nicht mit install.sh installiert und kann sich nicht selbst aktualisieren. Die neue Version gibt es hier:",
+                            "This copy wasn't put in place by the installer, so it can't update itself. Get the new version here:",
+                            "Diese Kopie wurde nicht mit dem Installer eingerichtet und kann sich nicht selbst aktualisieren. Die neue Version gibt es hier:",
                         ))
                         .size(10.5)
                         .color(MUTED),
@@ -2511,7 +2503,10 @@ impl ScanApp {
             );
         }
         ui.collapsing(
-            t("Raw output of scanimage -A", "Rohausgabe von scanimage -A"),
+            t(
+                "Raw options from the scanner",
+                "Rohdaten der Scanner-Optionen",
+            ),
             |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(220.0)

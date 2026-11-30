@@ -25,7 +25,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-If you changed scanning, PDFs or updates, also run the end-to-end tests. They use the real `scanimage`, `img2pdf` and `ocrmypdf` with SANE's virtual test scanner, so you don't need a scanner:
+If you changed scanning, PDFs or updates, also run the end-to-end tests. They use the real `scanimage` and `ocrmypdf` with SANE's virtual test scanner, so you don't need a scanner:
 
 ```sh
 d=$(mktemp -d); echo test > "$d/dll.conf"

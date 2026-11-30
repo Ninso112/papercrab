@@ -1,5 +1,6 @@
-//! End-to-end tests against SANE's virtual `test` device: the real `scanimage`, `img2pdf` and
-//! `ocrmypdf`, the same path a scan takes in the app (backend → scan thread → blank pages → PDF).
+//! End-to-end tests against SANE's virtual `test` device: the real `scanimage` and `ocrmypdf`,
+//! the same path a scan takes in the app (backend → scan thread → blank pages → PDF).
+//! ocrmypdf reading our PDF also checks that the PDF writer's output is valid.
 //!
 //! Ignored by default because they need those tools and SANE's `test` backend, which is off in
 //! a normal install. CI runs them; locally:
@@ -13,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::ScanError;
-use crate::pdf::{create_pdf, write_page_image, PdfOptions};
+use crate::pdf::{create_pdf, PdfOptions};
 use crate::scanner::backend::{CancelToken, Device, OptionOverride, ScanRequest, ScannerBackend};
 use crate::scanner::options::{ColorMode, SourceKind};
 use crate::scanner::scan::{make_temp_dir, spawn_scan, ScanOutcome, ScannedPage};
@@ -127,17 +128,13 @@ fn cancelling_stops_the_scan() {
 }
 
 #[test]
-#[ignore = "needs scanimage, img2pdf and ocrmypdf"]
+#[ignore = "needs scanimage and ocrmypdf"]
 fn scanned_pages_become_a_pdf_with_the_right_page_size() {
     let pages = scan(request(SourceKind::Flatbed, "Grid"), CancelToken::new()).unwrap();
     let dir = make_temp_dir().unwrap();
-    let files: Vec<_> = pages
-        .iter()
-        .enumerate()
-        .map(|(i, p)| write_page_image(&p.image, p.dpi, &dir.join(format!("p{i}"))).unwrap())
-        .collect();
+    let files: Vec<_> = pages.iter().map(|p| (p.image.clone(), p.dpi)).collect();
 
-    // Without the page's dpi img2pdf would assume 96 dpi and make the page about half as wide.
+    // The page is as large as the scan at its resolution.
     let (w, h) = (pages[0].image.width(), pages[0].image.height());
     let media_box = format!(
         "/MediaBox [ 0 0 {} {} ]",
@@ -166,7 +163,7 @@ fn scanned_pages_become_a_pdf_with_the_right_page_size() {
 #[test]
 #[ignore = "changes HOME for the whole test process"]
 fn update_installs_a_download_with_its_own_installer() {
-    use crate::update::{install, Release};
+    use crate::update::{install_into, Release};
 
     let root = make_temp_dir().unwrap();
     let home = root.join("home");
@@ -195,14 +192,14 @@ fn update_installs_a_download_with_its_own_installer() {
         digest: Some(format!("sha256:{digest}")),
     };
 
-    let damaged = install(&release("0000")).unwrap_err();
+    let damaged = install_into(&release("0000"), &home).unwrap_err();
     assert!(
         damaged.contains("checksum") || damaged.contains("Prüfsumme"),
         "{damaged}"
     );
     assert!(!home.join(".local/lib/papercrab").exists());
 
-    install(&release(sum.split_whitespace().next().unwrap())).unwrap();
+    install_into(&release(sum.split_whitespace().next().unwrap()), &home).unwrap();
     let lib = home.join(".local/lib/papercrab");
     assert_eq!(
         std::fs::read(lib.join("papercrab")).unwrap(),

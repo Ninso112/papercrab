@@ -1,16 +1,18 @@
-//! PDF-Erstellung: img2pdf + optional ocrmypdf. Tools zur Laufzeit prüfen.
+//! PDF-Erstellung: eigener PDF-Schreiber, optional danach ocrmypdf für die Texterkennung.
+//!
+//! Die Seiten werden ohne Umrechnung eingebettet: Farbe/Graustufen als JPEG
+//! (DCTDecode), reines Schwarzweiß verlustfrei als 1-Bit-Bild (FlateDecode). Jede Seite ist so
+//! groß wie ihr Scan bei seiner Auflösung, eine A4-Seite bleibt also A4.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use image::codecs::jpeg::{JpegEncoder, PixelDensity};
+use image::codecs::jpeg::JpegEncoder;
 use image::DynamicImage;
 
 use crate::error::PdfError;
 
-pub const IMG2PDF_PKG: &str = "img2pdf";
 pub const OCRMYPDF_PKG: &str = "ocrmypdf";
 
 /// Status eines externen Tools.
@@ -24,31 +26,43 @@ pub struct ToolStatus {
 
 /// Prüft ob ein Programm im PATH ist.
 pub fn tool_present(name: &str) -> bool {
-    Command::new(name).arg("--version").output().is_ok()
+    crate::command(name).arg("--version").output().is_ok()
 }
 
-/// Prüft img2pdf + ocrmypdf + scanimage. Gibt Status zurück.
+/// How to install a package on this system, shown when a tool is missing.
+pub fn install_hint(linux_arch: &str, macos: &str, windows: &str) -> String {
+    if cfg!(target_os = "windows") {
+        windows.into()
+    } else if cfg!(target_os = "macos") {
+        format!("brew install {macos}")
+    } else {
+        format!("Arch: pacman -S {linux_arch}")
+    }
+}
+
+/// The external tools: the scanner tool where scanning goes through one (SANE's `scanimage`,
+/// not on Windows), and ocrmypdf for searchable PDFs.
 pub fn check_tools() -> Vec<ToolStatus> {
-    vec![
-        ToolStatus {
+    let mut tools = Vec::new();
+    if !cfg!(target_os = "windows") {
+        tools.push(ToolStatus {
             name: "scanimage",
             present: tool_present("scanimage"),
             package: "sane",
-            hint: "Arch: pacman -S sane sane-airscan".into(),
-        },
-        ToolStatus {
-            name: "img2pdf",
-            present: tool_present("img2pdf"),
-            package: IMG2PDF_PKG,
-            hint: "Arch: pacman -S img2pdf".into(),
-        },
-        ToolStatus {
-            name: "ocrmypdf",
-            present: tool_present("ocrmypdf"),
-            package: OCRMYPDF_PKG,
-            hint: "Arch: pacman -S ocrmypdf tesseract-data-deu".into(),
-        },
-    ]
+            hint: install_hint("sane sane-airscan", "sane-backends", ""),
+        });
+    }
+    tools.push(ToolStatus {
+        name: "ocrmypdf",
+        present: tool_present("ocrmypdf"),
+        package: OCRMYPDF_PKG,
+        hint: install_hint(
+            "ocrmypdf tesseract-data-eng tesseract-data-deu",
+            "ocrmypdf tesseract-lang",
+            "OCR (optional): https://ocrmypdf.readthedocs.io/en/latest/installation.html#installing-on-windows",
+        ),
+    });
+    tools
 }
 
 #[derive(Clone, Debug)]
@@ -74,61 +88,169 @@ impl Default for PdfOptions {
 /// JPEG-Qualität für Farb-/Graustufenseiten (übliche Archivqualität für Dokumentscans).
 const JPEG_QUALITY: u8 = 90;
 
-/// Schreibt eine Seite für img2pdf, mit eingetragener Auflösung – ohne nimmt img2pdf 96 dpi an
-/// und eine 300-dpi-A4-Seite würde ~65 cm breit. Reines S/W wird verlustfrei als 1-Bit-PNG
-/// gespeichert, Farbe/Graustufen als JPEG (PNG wäre pro Seite oft 10–25 MB groß).
-/// Gibt den geschriebenen Pfad zurück (`stem` plus passende Endung).
-pub fn write_page_image(image: &DynamicImage, dpi: u32, stem: &Path) -> Result<PathBuf, PdfError> {
-    let dpi = dpi.clamp(1, u16::MAX as u32);
+/// Eine Seite, fertig zum Einbetten.
+struct PageImage {
+    width: u32,
+    height: u32,
+    /// `/DeviceGray` oder `/DeviceRGB`.
+    color_space: &'static str,
+    bits: u8,
+    /// `/DCTDecode` (JPEG) oder `/FlateDecode`.
+    filter: &'static str,
+    data: Vec<u8>,
+}
+
+/// Reines Schwarzweiß (nur 0 und 255) wird verlustfrei 1-Bit, alles andere JPEG: PNG o. ä.
+/// wäre pro Farbseite oft 10–25 MB groß.
+fn encode_page(image: &DynamicImage) -> Result<PageImage, PdfError> {
+    let (width, height) = (image.width(), image.height());
     if let DynamicImage::ImageLuma8(gray) = image {
         if gray.pixels().all(|p| p.0[0] == 0 || p.0[0] == 255) {
-            let path = stem.with_extension("png");
-            let (w, h) = gray.dimensions();
-            let row_bytes = (w as usize).div_ceil(8);
-            let mut packed = vec![0u8; row_bytes * h as usize];
+            // 1 Bit pro Pixel, Zeilen auf ganze Bytes aufgefüllt; in /DeviceGray ist 1 weiß.
+            let row_bytes = (width as usize).div_ceil(8);
+            let mut packed = vec![0u8; row_bytes * height as usize];
             for (x, y, p) in gray.enumerate_pixels() {
                 if p.0[0] == 255 {
                     packed[y as usize * row_bytes + x as usize / 8] |= 0x80 >> (x % 8);
                 }
             }
-            let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-            let mut enc = png::Encoder::new(file, w, h);
-            enc.set_color(png::ColorType::Grayscale);
-            enc.set_depth(png::BitDepth::One);
-            let ppm = (dpi as f64 / 0.0254).round() as u32;
-            enc.set_pixel_dims(Some(png::PixelDimensions {
-                xppu: ppm,
-                yppu: ppm,
-                unit: png::Unit::Meter,
-            }));
-            enc.write_header()
-                .and_then(|mut writer| writer.write_image_data(&packed))
-                .map_err(|e| PdfError::Other(format!("PNG: {e}")))?;
-            return Ok(path);
+            return Ok(PageImage {
+                width,
+                height,
+                color_space: "/DeviceGray",
+                bits: 1,
+                filter: "/FlateDecode",
+                data: miniz_oxide::deflate::compress_to_vec_zlib(&packed, 9),
+            });
         }
     }
-    let path = stem.with_extension("jpg");
-    let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-    let mut enc = JpegEncoder::new_with_quality(file, JPEG_QUALITY);
-    enc.set_pixel_density(PixelDensity::dpi(dpi as u16));
+    let mut data = Vec::new();
+    let mut enc = JpegEncoder::new_with_quality(&mut data, JPEG_QUALITY);
+    let color = image.color().has_color();
     let result = match image {
         DynamicImage::ImageLuma8(gray) => enc.encode_image(gray),
         DynamicImage::ImageRgb8(rgb) => enc.encode_image(rgb),
-        other if other.color().has_color() => enc.encode_image(&other.to_rgb8()),
+        other if color => enc.encode_image(&other.to_rgb8()),
         other => enc.encode_image(&other.to_luma8()),
     };
     result.map_err(|e| PdfError::Other(format!("JPEG: {e}")))?;
-    Ok(path)
+    Ok(PageImage {
+        width,
+        height,
+        color_space: if color { "/DeviceRGB" } else { "/DeviceGray" },
+        bits: 8,
+        filter: "/DCTDecode",
+        data,
+    })
 }
 
-/// Erstellt ein durchsuchbares PDF aus Bilddateien.
-/// `pages`: Bilddateien (PNG/PNM/JPEG...), bereits gedreht/gefiltert.
-pub fn create_pdf(pages: &[PathBuf], output: &Path, opts: &PdfOptions) -> Result<(), PdfError> {
+/// Text für ein PDF-String-Literal: Klammern und Backslash maskiert, nur ASCII.
+fn pdf_text(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '(' | ')' | '\\' => format!("\\{c}"),
+            c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
+            _ => "?".into(),
+        })
+        .collect()
+}
+
+/// Schreibt die Seiten (Bild + Scanauflösung in dpi) als PDF.
+fn write_pdf(pages: &[(DynamicImage, u32)], title: Option<&str>) -> Result<Vec<u8>, PdfError> {
+    let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    let mut offsets: Vec<usize> = Vec::new();
+    let mut object = |out: &mut Vec<u8>, body: &[u8]| {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", offsets.len()).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+    // Objekte: 1 Katalog, 2 Seitenbaum, 3 Info, dann je Seite: Seite, Inhalt, Bild.
+    let page_ids: Vec<usize> = (0..pages.len()).map(|i| 4 + i * 3).collect();
+    object(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
+    object(
+        &mut out,
+        format!(
+            "<< /Type /Pages /Kids [ {} ] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        )
+        .as_bytes(),
+    );
+    let title = title
+        .map(|t| format!(" /Title ({})", pdf_text(t)))
+        .unwrap_or_default();
+    object(
+        &mut out,
+        format!("<< /Producer (Papercrab){title} >>").as_bytes(),
+    );
+    for ((image, dpi), id) in pages.iter().zip(&page_ids) {
+        let page = encode_page(image)?;
+        let dpi = (*dpi).max(1) as f64;
+        let (w, h) = (
+            page.width as f64 * 72.0 / dpi,
+            page.height as f64 * 72.0 / dpi,
+        );
+        object(
+            &mut out,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 {w} {h} ] \
+                 /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+                id + 2,
+                id + 1
+            )
+            .as_bytes(),
+        );
+        let content = format!("q\n{w} 0 0 {h} 0 0 cm\n/Im0 Do\nQ");
+        object(
+            &mut out,
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .as_bytes(),
+        );
+        let mut body = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} \
+             /BitsPerComponent {} /Filter {} /Length {} >>\nstream\n",
+            page.width,
+            page.height,
+            page.color_space,
+            page.bits,
+            page.filter,
+            page.data.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(&page.data);
+        body.extend_from_slice(b"\nendstream");
+        object(&mut out, &body);
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+    );
+    for offset in &offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .as_bytes(),
+    );
+    Ok(out)
+}
+
+/// Erstellt das PDF aus den Seiten (Bild + Scanauflösung), mit OCR durchsuchbar, wenn gewünscht.
+pub fn create_pdf(
+    pages: &[(DynamicImage, u32)],
+    output: &Path,
+    opts: &PdfOptions,
+) -> Result<(), PdfError> {
     if pages.is_empty() {
         return Err(PdfError::NoPages);
-    }
-    if !tool_present("img2pdf") {
-        return Err(PdfError::ToolMissing("img2pdf".into(), IMG2PDF_PKG.into()));
     }
     if opts.ocr_enabled && !tool_present("ocrmypdf") {
         return Err(PdfError::ToolMissing(
@@ -136,49 +258,27 @@ pub fn create_pdf(pages: &[PathBuf], output: &Path, opts: &PdfOptions) -> Result
             OCRMYPDF_PKG.into(),
         ));
     }
-
-    let tmp = std::env::temp_dir().join(format!(
-        "papercrab-pdf-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_millis()
-    ));
-    std::fs::create_dir_all(&tmp)?;
-    let raw_pdf = tmp.join("raw.pdf");
-
-    // img2pdf
-    let mut cmd = Command::new("img2pdf");
-    cmd.arg("--output").arg(&raw_pdf);
-    if let Some(title) = &opts.title {
-        cmd.arg("--title").arg(title);
+    let pdf = write_pdf(pages, opts.title.as_deref())?;
+    if !opts.ocr_enabled {
+        std::fs::write(output, pdf)?;
+        return Ok(());
     }
-    for p in pages {
-        cmd.arg(p);
-    }
-    let out = cmd.output().map_err(PdfError::Io)?;
+    let raw = output.with_extension("raw.pdf");
+    std::fs::write(&raw, pdf)?;
+    let result = crate::command("ocrmypdf")
+        .arg("--language")
+        .arg(&opts.ocr_language)
+        .arg("--skip-text") // schon durchsuchbare Seiten nicht neu OCR-en
+        .arg(&raw)
+        .arg(output)
+        .output();
+    let _ = std::fs::remove_file(&raw);
+    let out = result.map_err(PdfError::Io)?;
     if !out.status.success() {
-        return Err(PdfError::Img2Pdf(
+        return Err(PdfError::OcrMyPdf(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         ));
     }
-
-    // optional OCR
-    if opts.ocr_enabled {
-        let mut ocr = Command::new("ocrmypdf");
-        ocr.arg("--language").arg(&opts.ocr_language);
-        ocr.arg("--skip-text"); // schon durchsuchbare Seiten nicht neu OCR-en
-        ocr.arg(&raw_pdf).arg(output);
-        let out = ocr.output().map_err(PdfError::Io)?;
-        if !out.status.success() {
-            return Err(PdfError::OcrMyPdf(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ));
-        }
-    } else {
-        std::fs::copy(&raw_pdf, output)?;
-    }
-
-    // aufräumen
-    let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
@@ -241,48 +341,91 @@ pub fn send_to_paperless(pdf: &Path, consume_dir: &Path) -> Result<PathBuf, PdfE
 mod tests {
     use super::*;
 
-    #[test]
-    fn page_images_carry_their_resolution() {
-        let dir = std::env::temp_dir().join(format!("papercrab-page-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn find(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("in the PDF")
+    }
 
-        let mut bw = image::GrayImage::from_pixel(20, 10, image::Luma([255]));
-        bw.put_pixel(3, 4, image::Luma([0]));
-        let path = write_page_image(&DynamicImage::ImageLuma8(bw), 300, &dir.join("bw")).unwrap();
-        assert_eq!(path.extension().unwrap(), "png");
-        let reader =
-            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
-                .read_info()
-                .unwrap();
-        let info = reader.info();
-        assert_eq!(info.bit_depth, png::BitDepth::One);
-        assert_eq!(info.pixel_dims.unwrap().xppu, 11811); // 300 dpi
-
-        let gray = image::GrayImage::from_pixel(20, 10, image::Luma([128]));
-        let path =
-            write_page_image(&DynamicImage::ImageLuma8(gray), 300, &dir.join("gray")).unwrap();
-        assert_eq!(path.extension().unwrap(), "jpg");
-        let bytes = std::fs::read(&path).unwrap();
-        // JFIF-Kopf: Einheit 1 (dpi), dann 300 als Big-Endian.
-        let jfif = bytes.windows(5).position(|w| w == b"JFIF\0").unwrap();
-        assert_eq!(&bytes[jfif + 7..jfif + 12], &[1, 1, 44, 1, 44]);
-
-        // Ende-zu-Ende (nur wenn img2pdf installiert ist): A4 bei 300 dpi muss A4 bleiben.
-        if tool_present("img2pdf") {
-            let a4 = image::GrayImage::from_pixel(2480, 3508, image::Luma([200]));
-            let page =
-                write_page_image(&DynamicImage::ImageLuma8(a4), 300, &dir.join("a4")).unwrap();
-            let out = dir.join("a4.pdf");
-            create_pdf(&[page], &out, &PdfOptions::default()).unwrap();
-            let pdf = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).to_string();
-            let media = pdf.split("/MediaBox").nth(1).expect("MediaBox");
+    /// The parts of a PDF a reader needs to open it: every xref entry points at its object.
+    /// Offsets are bytes, so this reads the bytes (a lossy string would shift them).
+    fn assert_valid_structure(pdf: &[u8]) {
+        let sx = pdf.len() - 64 + find(&pdf[pdf.len() - 64..], b"startxref\n") + 10;
+        let startxref: usize = std::str::from_utf8(&pdf[sx..])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let xref = std::str::from_utf8(&pdf[startxref..sx]).unwrap();
+        assert!(xref.starts_with("xref\n"));
+        let entries: Vec<&str> = xref
+            .lines()
+            .skip(3) // "xref", "0 N", the free entry 0
+            .take_while(|l| l.ends_with(" n "))
+            .collect();
+        assert!(!entries.is_empty());
+        for (i, entry) in entries.iter().enumerate() {
+            let offset: usize = entry[..10].parse().unwrap();
+            let expected = format!("{} 0 obj", i + 1);
             assert!(
-                media.contains("595.2") && media.contains("841.92"),
-                "{}",
-                &media[..40]
+                pdf[offset..].starts_with(expected.as_bytes()),
+                "object {}",
+                i + 1
             );
         }
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pages_keep_their_size_and_are_embedded_by_kind() {
+        let mut bw = image::GrayImage::from_pixel(2480, 3508, image::Luma([255]));
+        bw.put_pixel(3, 4, image::Luma([0]));
+        let gray = image::GrayImage::from_pixel(20, 10, image::Luma([128]));
+        let color = image::RgbImage::from_pixel(30, 10, image::Rgb([200, 10, 10]));
+        let pages = vec![
+            (DynamicImage::ImageLuma8(bw), 300),
+            (DynamicImage::ImageLuma8(gray), 150),
+            (DynamicImage::ImageRgb8(color), 100),
+        ];
+        let pdf = write_pdf(&pages, Some("Brief (Bank)")).unwrap();
+        assert_valid_structure(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // A4 at 300 dpi stays A4 (595.2 × 841.92 pt).
+        assert!(text.contains("/MediaBox [ 0 0 595.2 841.92 ]"));
+        assert!(text.contains("/MediaBox [ 0 0 9.6 4.8 ]"));
+        assert!(text.contains("/Count 3"));
+        assert!(text.contains("/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"));
+        assert!(text.contains("/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode"));
+        assert!(text.contains("/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"));
+        assert!(text.contains("/Title (Brief \\(Bank\\))"));
+
+        // The 1-bit page decompresses to the packed pixels: white is 1, the dot at (3, 4) is 0.
+        let start = find(&pdf, b"/FlateDecode /Length ") + b"/FlateDecode /Length ".len();
+        let digits = pdf[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let len: usize = std::str::from_utf8(&pdf[start..start + digits])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let stream = start + find(&pdf[start..], b"stream\n") + b"stream\n".len();
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[stream..stream + len]).unwrap();
+        let row = 2480usize.div_ceil(8);
+        assert_eq!(raw.len(), row * 3508);
+        assert_eq!(raw[4 * row], 0b1110_1111);
+        assert_eq!(raw[0], 0xff);
+    }
+
+    #[test]
+    fn no_pages_is_an_error() {
+        let out = std::env::temp_dir().join("papercrab-no-pages.pdf");
+        assert!(matches!(
+            create_pdf(&[], &out, &PdfOptions::default()),
+            Err(PdfError::NoPages)
+        ));
     }
 
     #[test]
