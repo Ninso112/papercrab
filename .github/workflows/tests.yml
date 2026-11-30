@@ -124,6 +124,16 @@ jobs:
           ~/.local/lib/papercrab/install.sh --uninstall
           test ! -e ~/.local/bin/papercrab
 
+      # The .deb installs with what it depends on, and the installed app runs.
+      - name: Install the .deb
+        run: |
+          deb=$(sh linux/deb.sh target/debug/papercrab 0.0.1-nightly.20260101 "$RUNNER_TEMP/deb")
+          dpkg-deb -I "$deb"
+          sudo apt-get install -y "$deb"
+          test "$(dpkg-query -W -f '${Version}' papercrab)" = "0.0.1~nightly.20260101"
+          /usr/bin/papercrab --version
+          sudo apt-get remove -y papercrab
+
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:

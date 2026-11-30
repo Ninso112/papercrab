@@ -4,3 +4,6 @@
 # Local screenshots and check artefacts (not part of the project)
 /shots
 /checks
+/out
+/_archpkg
+/packaging/out

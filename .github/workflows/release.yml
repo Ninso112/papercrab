@@ -4,6 +4,9 @@ name: Release
 # linux/install.sh and the app's updater (src/update.rs) fetch:
 #   Linux    papercrab-<v>-linux-x86_64.tar.gz      (linux/package.sh, built on Ubuntu 22.04,
 #                                                     so it runs on glibc 2.35 and newer)
+#            papercrab_<v>_amd64.deb                 (linux/deb.sh, the same binary)
+#            papercrab-<v>-1-x86_64.pkg.tar.zst      (linux/arch.sh, built on Arch; the release
+#                                                     goes ahead without it if that fails)
 #   Windows  papercrab-setup-<v>-windows-x86_64.exe  (Inno Setup, windows/papercrab.iss)
 #            papercrab-<v>-windows-x86_64.zip        (the exe: portable, and what updates install)
 #   macOS    papercrab-<v>-macos-<arch>.dmg          (Apple silicon and Intel, macos/package.sh)
@@ -86,12 +89,33 @@ jobs:
           cargo build --release --locked
           test "$(target/release/papercrab --version)" = "papercrab $PAPERCRAB_VERSION"
           linux/package.sh target/release/papercrab "$PAPERCRAB_VERSION" out
+          sh linux/deb.sh target/release/papercrab "$PAPERCRAB_VERSION" out
 
       - uses: actions/upload-artifact@v5
         with:
           name: linux
-          path: out/*.tar.gz
+          path: |
+            out/*.tar.gz
+            out/*.deb
           if-no-files-found: error
+
+  # Built against Arch's current libraries, inside archlinux:latest.
+  arch:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build the Arch package
+        run: docker run --rm -v "$PWD:/src" -w /src archlinux:latest bash linux/arch.sh "${{ needs.prepare.outputs.version }}"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: arch
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
 
   windows:
     needs: prepare
@@ -164,8 +188,12 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [prepare, linux, windows, macos]
-    if: github.ref_type == 'tag' || needs.prepare.outputs.nightly == 'true'
+    needs: [prepare, linux, windows, macos, arch]
+    # Without the Arch package if only that failed; never without the others.
+    if: >-
+      !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && needs.macos.result == 'success'
+      && (github.ref_type == 'tag' || needs.prepare.outputs.nightly == 'true')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

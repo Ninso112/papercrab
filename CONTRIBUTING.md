@@ -55,6 +55,7 @@ src/
     options.rs     # scanimage -A parser + heuristics
     devices.rs     # device list parser
     scanimage.rs   # SANE backend: scanimage subprocess (--batch, cancel, errors)
+    escl.rs        # network scanners without a driver: eSCL over HTTP, found by mDNS
     wia.rs, wia.ps1  # Windows backend: WIA through PowerShell
     scan.rs        # scan thread, page loading
     interleave.rs  # two-pass duplex interleaving
@@ -62,7 +63,8 @@ src/
   ui/              # egui/eframe GUI, theme, drawn icons
 locales/           # one file per language: English text = translation
 tests/fixtures/    # real scanimage -A outputs from several backends
-linux/             # install.sh, the menu entry, package.sh (packs the release download)
+linux/             # install.sh, the menu entry, package.sh, deb.sh, arch.sh (the downloads)
+packaging/         # files for AUR, winget and Homebrew, written by generate.sh
 windows/           # Inno Setup installer script
 macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 .github/           # tests and release workflows, nightly version script, issue and PR forms

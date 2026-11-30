@@ -27,7 +27,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Papercrab's scan page: scanner, source, color mode and resolution on the left, the page preview on the right" width="100%">
+  <img src="docs/screenshot.png" alt="Papercrab's scan page: scanner, source, color mode and resolution on the left; on the right the preview of a scanned page with brightness and contrast, and the thumbnails of the stack" width="100%">
 </p>
 
 ## Features
@@ -36,11 +36,11 @@
   <tr>
     <td width="33%" valign="top">
       <h4>Any scanner</h4>
-      Every SANE device on Linux and macOS, every scanner with a Windows driver on Windows, over USB or the network. Nothing is hard-coded: Papercrab reads what your scanner can do from the scanner itself.
+      Every SANE device on Linux and macOS, every scanner with a Windows driver on Windows, and network scanners with no driver at all (AirScan/eSCL). Nothing is hard-coded: Papercrab reads what your scanner can do from the scanner itself.
     </td>
     <td width="33%" valign="top">
       <h4>Made for stacks</h4>
-      Put a pile of letters in the feeder, press scan, get one PDF. An empty feeder ends the stack instead of failing it, and <b>Stop scan</b> ejects the sheet cleanly.
+      Put a pile of letters in the feeder, press scan, get one PDF. Or one PDF per letter: a blank sheet between them splits the stack. An empty feeder ends the stack instead of failing it.
     </td>
     <td width="33%" valign="top">
       <h4>Duplex on any feeder</h4>
@@ -50,7 +50,7 @@
   <tr>
     <td valign="top">
       <h4>Tidy pages</h4>
-      Thumbnails to rotate, delete and reorder by drag &amp; drop, with a large preview. Blank pages can be left out automatically, without breaking duplex pairs.
+      Tilted pages are straightened and dark scanner borders trimmed. Rotate, delete and reorder by drag &amp; drop, set brightness and contrast, and undo any of it. Blank pages can be left out automatically.
     </td>
     <td valign="top">
       <h4>Searchable PDFs</h4>
@@ -63,7 +63,16 @@
   </tr>
 </table>
 
-And for every day: **profiles** that bring back your scanner, source, mode and resolution in one click, an interface in **English and German** ([add your language](TRANSLATING.md)), and an app that **updates itself**. Scanning, OCR and the scanner search run in the background, so the window never freezes.
+And for every day:
+
+- **Profiles** bring back your scanner, source, mode and resolution in one click.
+- **Add files:** images and PDFs join the stack as pages, from the button or dropped on the window.
+- **Keyboard shortcuts** for scanning, saving, rotating, deleting and undo (listed in *Settings*).
+- **Recent PDFs** in the sidebar: click to open one, or show its folder.
+- **English and German**, and [your language](TRANSLATING.md) is one file away.
+- **Updates itself**, on a stable or a nightly channel.
+
+Scanning, OCR and the scanner search run in the background, so the window never freezes.
 
 ## Install
 
@@ -73,7 +82,7 @@ And for every day: **profiles** that bring back your scanner, source, mode and r
 | **Windows** | [`papercrab-setup-<version>-windows-x86_64.exe`](https://github.com/Ninso112/papercrab/releases/latest) | Windows 10 or newer |
 | **macOS** | [`papercrab-<version>-macos-aarch64.dmg`](https://github.com/Ninso112/papercrab/releases/latest) (Apple silicon) or [`-x86_64.dmg`](https://github.com/Ninso112/papercrab/releases/latest) (Intel) | macOS 11 or newer |
 
-Every download is on the [latest release](https://github.com/Ninso112/papercrab/releases/latest).
+Every download is on the [latest release](https://github.com/Ninso112/papercrab/releases/latest), including a `.deb` for Debian and Ubuntu and a package for Arch Linux.
 
 <details>
 <summary><b>Linux</b> in detail</summary>
@@ -84,11 +93,19 @@ The one-liner installs Papercrab for your user (no root) in `~/.local/lib/paperc
 
 You can also download `papercrab-<version>-linux-x86_64.tar.gz`, extract it and run `./install.sh`. To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
 
+Or install a package, which your package manager then owns (these copies tell you about new versions instead of updating themselves):
+
+```sh
+sudo apt install ./papercrab_<version>_amd64.deb                  # Debian, Ubuntu
+sudo pacman -U ./papercrab-<version>-1-x86_64.pkg.tar.zst         # Arch Linux
+```
+
 On other distributions, install the tools yourself. On Arch Linux that is:
 
 ```sh
 sudo pacman -S sane sane-airscan                                          # scanning
 sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu   # optional: searchable PDFs
+sudo pacman -S poppler                                                    # optional: adding pages from PDFs
 ```
 
 File dialogs on Wayland go through the desktop portal: `xdg-desktop-portal` with your desktop's backend (on Hyprland, `xdg-desktop-portal-hyprland`). Most desktops have it already.
@@ -102,7 +119,7 @@ File dialogs on Wayland go through the desktop portal: `xdg-desktop-portal` with
 
 The installer sets Papercrab up for the current user without administrator access, with a Start menu entry and an uninstall entry in Windows Settings.
 
-Papercrab scans through **Windows Image Acquisition (WIA)**, so every scanner Windows itself can scan from works, with the driver from its maker. If your scanner shows up in Windows' *Printers & scanners* settings, Papercrab finds it.
+Papercrab scans through **Windows Image Acquisition (WIA)**, so every scanner Windows itself can scan from works, with the driver from its maker. If your scanner shows up in Windows' *Printers & scanners* settings, Papercrab finds it. Network scanners that speak AirScan/eSCL are found without any driver.
 
 Searchable PDFs need [OCRmyPDF for Windows](https://ocrmypdf.readthedocs.io/en/latest/installation.html#installing-on-windows); without it Papercrab writes normal PDFs.
 
@@ -121,7 +138,7 @@ Open the disk image and drag **Papercrab** to Applications. The app isn't notari
 xattr -dr com.apple.quarantine /Applications/Papercrab.app
 ```
 
-Papercrab scans through SANE, like on Linux. Install it with [Homebrew](https://brew.sh):
+Network scanners that speak AirScan/eSCL work right away. For everything else Papercrab scans through SANE, like on Linux. Install it with [Homebrew](https://brew.sh):
 
 ```sh
 brew install sane-backends             # scanning
@@ -133,8 +150,10 @@ brew install ocrmypdf tesseract-lang   # optional: searchable PDFs
 ## How it works
 
 1. **Scan.** Pick your scanner or a profile, choose source, color mode and resolution, and press **Scan**. For duplex in two passes, scan the fronts, flip the stack and scan again when asked.
-2. **Check.** Look over the thumbnails, rotate or delete pages, and drag them into order.
+2. **Check.** Look over the thumbnails, rotate or delete pages, and drag them into order. Straighten a page or adjust its brightness and contrast under the preview.
 3. **Save.** **Save as PDF**, or **Send to Paperless** to drop it into your consume folder.
+
+**Several documents in one go:** switch on *Start a new PDF at each blank sheet* (*Settings → Pages*) and put a blank sheet between the documents. Each becomes its own PDF, named `…-1.pdf`, `…-2.pdf` and so on. In duplex, both sides of the sheet have to be blank, so the empty back of a single-sided letter doesn't split it.
 
 Save the settings you use most as a **profile**, and make one the default so it's ready when the app opens. A profile finds its scanner by vendor and model, so it still works when the scanner is plugged into another port.
 
@@ -161,11 +180,13 @@ scanimage -d <device> -A   # what one scanner can do
 
 **Windows** uses the driver from the scanner's maker, through WIA.
 
+**Network scanners** that speak AirScan/eSCL (most network scanners and multifunction printers of the last ten years) are found on the network directly and need no driver. That is on by default on Windows and macOS, and can be switched on in *Settings → System* on Linux, where SANE's airscan backend usually does the same job.
+
 Sources (flatbed, feeder, duplex feeder) and color modes are recognized from the scanner's own option names, so scanners nobody has tested work too. Everything else your scanner offers is under **Advanced options**. If yours is misread, [open an issue](https://github.com/Ninso112/papercrab/issues/new/choose) with the two outputs above: they can become a test, so the fix stays fixed.
 
 ## Updates
 
-<img src="docs/settings.png" alt="Papercrab's settings: language, PDF and output, the tools check and the update channel" width="100%">
+<img src="docs/settings.png" alt="Papercrab's settings: language, PDF and output, page handling, the tools check, the update channel and keyboard shortcuts" width="100%">
 
 Papercrab updates itself, on the channel you pick in *Settings → Updates*:
 
@@ -185,6 +206,11 @@ Everything you change in the app is saved to `~/.config/papercrab/config.toml` (
 language = "en"            # "en" or "de"
 update_channel = "stable"  # "stable" or "nightly"
 check_updates = true
+network_scanners = false   # find AirScan/eSCL scanners directly (default: on, except on Linux)
+straighten = true          # straighten tilted pages after scanning
+trim_borders = false       # cut off the dark border beside the sheet
+split_at_blank = false     # a new PDF at each blank sheet
+blank_threshold_percent = 0.03
 default_profile = "Brother – Feeder – 300 dpi Grayscale"
 target_dir = "/home/user/Scans"
 paperless_consume_dir = "/home/user/paperless/consume"
@@ -228,7 +254,9 @@ Tests, the project's layout and how to send a change are in [Contributing to Pap
 ## Good to know
 
 - **Blank pages** are found by counting dark "ink" inside a 5 % margin. If it misjudges your paper, the thresholds are in [`src/scanner/blank.rs`](src/scanner/blank.rs).
-- **Tested without paper, mostly.** Feeder stacks, an empty feeder and cancelling are tested against SANE's virtual scanner, option reading against real scanners' output, and the Windows scanner bridge against Windows itself. Scanning on Windows and macOS hasn't been tried with paper yet, so reports from your scanner are welcome.
+- **Straightening** corrects tilts of up to 6°. It looks for the angle at which the text lines run level, so it needs lines of text on the page; photos and nearly empty pages are left alone.
+- **Adding PDFs** draws their pages with `pdftoppm` (package `poppler` or `poppler-utils`) at the resolution set for scanning.
+- **Tested without paper, mostly.** Feeder stacks, an empty feeder and cancelling are tested against SANE's virtual scanner, option reading against real scanners' output, the Windows scanner bridge against Windows itself, and network scanning against a stand-in scanner. Scanning on Windows and macOS, and from a real AirScan/eSCL device, hasn't been tried with paper yet, so reports from your scanner are welcome.
 
 ## Contributing
 
