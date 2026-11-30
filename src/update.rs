@@ -368,7 +368,7 @@ mod tests {
             "draft": false,
             "prerelease": prerelease,
             "assets": [{
-                "name": format!("papercrab-{v}-linux-x86_64.tar.gz"),
+                "name": asset_name(v, "x86_64"),
                 "browser_download_url": format!("https://example.invalid/{v}.tar.gz"),
                 "digest": "sha256:00",
             }],

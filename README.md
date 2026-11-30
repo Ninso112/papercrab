@@ -1,13 +1,13 @@
 <div align="center">
   <img src="assets/logo/papercrab-icon.png" alt="Papercrab app icon" width="96">
   <h1>Papercrab</h1>
-  <p><strong>Scan paper stacks into clean, searchable PDFs, with any SANE scanner on Linux.</strong></p>
+  <p><strong>Scan paper stacks into clean, searchable PDFs, on Linux, Windows and macOS.</strong></p>
   <p>A slim native desktop app in Rust with egui. Feeder stacks, duplex, blank-page removal, OCR and Paperless-ngx in one window.</p>
 
   <p>
     <a href="https://github.com/Ninso112/papercrab/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ninso112/papercrab/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-    <img src="https://img.shields.io/badge/platform-Linux-333?style=flat-square&logo=linux&logoColor=white" alt="Platform: Linux">
-    <img src="https://img.shields.io/badge/Wayland%20%7C%20X11-333?style=flat-square" alt="Wayland and X11">
+    <a href="https://github.com/Ninso112/papercrab/releases/latest"><img src="https://img.shields.io/github/v/release/Ninso112/papercrab?style=flat-square&color=e5733c" alt="Latest release"></a>
+    <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-333?style=flat-square" alt="Platforms: Linux, Windows, macOS">
     <img src="https://img.shields.io/badge/built%20with-Rust-e5733c?style=flat-square&logo=rust&logoColor=white" alt="Built with Rust">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Ninso112/papercrab?style=flat-square&color=333" alt="License: GPL-3.0"></a>
   </p>
@@ -29,7 +29,7 @@
 
 ## Why Papercrab
 
-- **Works with your scanner, whatever it is.** Every SANE device, over USB or the network: classic backends (`brother4`, `epsonds`, `hpaio`, `fujitsu`, …) and driverless eSCL/WSD devices through `sane-airscan`. Nothing is hard-coded: devices and their options are read from the scanner at runtime.
+- **Works with your scanner, whatever it is.** On Linux and macOS every SANE device, over USB or the network: classic backends (`brother4`, `epsonds`, `hpaio`, `fujitsu`, …) and driverless eSCL/WSD devices through `sane-airscan`. On Windows every scanner with a Windows driver, through Windows Image Acquisition (WIA). Nothing is hard-coded: devices and their options are read from the scanner at runtime.
 - **Made for stacks.** Put a pile of letters in the feeder, press scan, get one PDF. Duplex works even on scanners without a duplex unit.
 - **Straight into your archive.** Searchable PDFs via OCR, saved where you want or dropped into a Paperless-ngx consume folder.
 - **Light and native.** No browser inside, no Electron. Scanning, OCR and device search run in the background, so the window never freezes.
@@ -64,7 +64,7 @@
 
 **Output**
 - **Save as PDF** with a file dialog, or **Send to Paperless** (consume folder; existing files are never overwritten).
-- **Searchable PDF:** `img2pdf` plus optional `ocrmypdf`, in the language of your choice.
+- **Searchable PDF:** Papercrab writes the PDF itself; optional OCR with `ocrmypdf`, in the language of your choice.
 - **Correct page sizes:** each page carries its scan resolution, so an A4 page stays A4.
 - **Small files:** black & white pages are stored losslessly as 1-bit images, grayscale and color as JPEG.
 
@@ -72,24 +72,25 @@
 - **Device profiles** and a **default profile**: your scanner, source, mode and resolution in one click.
 - **English and German**, switchable in *Settings*.
 - **Updates itself:** on the **stable** channel (tested releases) or **nightly** (a build of the newest changes), chosen in *Settings → Updates*.
-- **Self-check:** on startup Papercrab looks for `scanimage`, `img2pdf` and `ocrmypdf` and tells you which package to install for anything missing (*Settings → System*).
+- **Self-check:** on startup Papercrab looks for `scanimage` (not needed on Windows) and `ocrmypdf` and tells you which package to install for anything missing (*Settings → System*).
 
 ## Installation
+
+Downloads for every platform are on the [latest release](https://github.com/Ninso112/papercrab/releases/latest). Installed this way, Papercrab updates itself (*Settings → Updates*).
+
+<details open>
+<summary><b>Linux</b></summary>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Ninso112/papercrab/main/linux/install.sh | sh
 ```
 
-This installs Papercrab for your user (no root) in `~/.local/lib/papercrab`, with a `papercrab` command and an app menu entry. If SANE, `img2pdf`, OCRmyPDF, the English and German text recognition data or libraries the app needs are missing, it installs them too with `pacman` or `apt` (that step asks for your password). Installed this way, Papercrab updates itself (*Settings → Updates*). To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
+This installs Papercrab for your user (no root) in `~/.local/lib/papercrab`, with a `papercrab` command and an app menu entry. If SANE, OCRmyPDF, the English and German text recognition data or libraries the app needs are missing, it installs them too with `pacman` or `apt` (that step asks for your password). To uninstall, run `~/.local/lib/papercrab/install.sh --uninstall`; your settings and profiles stay in `~/.config/papercrab`.
 
-### Stable and nightly
-
-The **stable** channel gets tested releases. The **nightly** channel gets a new build every night something in the app changed, so you get fixes and features days or weeks earlier, and sometimes a bug with them. Switch in *Settings → Updates*; going back to stable installs the newest release. Nightlies are on the [releases page](https://github.com/Ninso112/papercrab/releases) as prereleases.
-
-You can also download `papercrab-<version>-linux-x86_64.tar.gz` from the [latest release](https://github.com/Ninso112/papercrab/releases/latest), extract it and run `./install.sh`. The download runs on x86-64 distributions with glibc 2.35 (Ubuntu 22.04) or newer.
+You can also download `papercrab-<version>-linux-x86_64.tar.gz`, extract it and run `./install.sh`. The download runs on x86-64 distributions with glibc 2.35 (Ubuntu 22.04) or newer.
 
 <details>
-<summary><b>Installing the tools by hand</b> (other distributions, or building from source)</summary>
+<summary>Installing the tools by hand (other distributions, or building from source)</summary>
 
 On Arch Linux:
 
@@ -97,20 +98,57 @@ On Arch Linux:
 # SANE, including driverless network scanners (eSCL/WSD)
 sudo pacman -S sane sane-airscan
 
-# PDF and OCR (OCR is optional: without it a normal PDF is written)
-sudo pacman -S img2pdf
+# OCR (optional: without it a normal PDF is written)
 sudo pacman -S ocrmypdf tesseract tesseract-data-eng tesseract-data-deu
 ```
 
-On Debian and Ubuntu: `sudo apt install sane-utils sane-airscan img2pdf ocrmypdf tesseract-ocr-eng tesseract-ocr-deu libxkbcommon-x11-0`.
+On Debian and Ubuntu: `sudo apt install sane-utils sane-airscan ocrmypdf tesseract-ocr-eng tesseract-ocr-deu libxkbcommon-x11-0`.
 
 </details>
 
 File dialogs on Wayland go through the desktop portal: `xdg-desktop-portal` with your desktop's backend (on Hyprland, `xdg-desktop-portal-hyprland`). Most desktops have it already.
 
-### Scanner drivers
+</details>
 
-Most scanners work with what `sane` ships. Some vendors need their own backend:
+<details>
+<summary><b>Windows</b></summary>
+
+Download `papercrab-setup-<version>-windows-x86_64.exe` and run it. It installs for the current user without administrator access, and adds a Start menu entry and an uninstall entry in Windows Settings. Windows 10 or newer.
+
+Papercrab scans through **Windows Image Acquisition (WIA)**, so every scanner that Windows itself can scan from works, with the driver from its maker. Check that it shows up in Windows' own *Scanner* settings or in *Windows Fax and Scan*. Searchable PDFs need [OCRmyPDF for Windows](https://ocrmypdf.readthedocs.io/en/latest/installation.html#installing-on-windows); without it Papercrab writes normal PDFs.
+
+`papercrab-<version>-windows-x86_64.zip` is the same app without an installer: unzip it anywhere and run `papercrab.exe`. It doesn't update itself.
+
+</details>
+
+<details>
+<summary><b>macOS</b></summary>
+
+Download `papercrab-<version>-macos-aarch64.dmg` (Apple silicon) or `-macos-x86_64.dmg` (Intel), open it and drag **Papercrab** to Applications. macOS 11 or newer.
+
+The app isn't notarized, so the first time, right-click it and pick **Open**, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Papercrab.app
+```
+
+Papercrab scans through SANE, like on Linux. Install it, and OCR if you want searchable PDFs, with [Homebrew](https://brew.sh):
+
+```sh
+brew install sane-backends               # scanimage and the SANE drivers
+brew install ocrmypdf tesseract-lang     # optional: searchable PDFs
+```
+
+</details>
+
+### Stable and nightly
+
+The **stable** channel gets tested releases. The **nightly** channel gets a new build every night something in the app changed, so you get fixes and features days or weeks earlier, and sometimes a bug with them. Switch in *Settings → Updates*; going back to stable installs the newest release. Nightlies are on the [releases page](https://github.com/Ninso112/papercrab/releases) as prereleases, for every platform.
+
+
+### Scanner drivers (Linux and macOS)
+
+Most scanners work with what SANE ships. Some vendors need their own backend:
 
 | Scanner | SANE backend | Package |
 | --- | --- | --- |
@@ -198,7 +236,7 @@ cargo test
 
 `cargo test` covers the option heuristics against real `scanimage -A` output from several backends ([`tests/fixtures`](tests/fixtures)), duplex interleaving, blank pages, PDF pages and the config.
 
-The end-to-end tests drive the real tools: they scan from SANE's virtual `test` device through `scanimage` (flatbed, a feeder stack that runs empty, cancelling) and turn the pages into PDFs with `img2pdf` and `ocrmypdf`. They need those tools plus the German Tesseract data, and SANE's test backend switched on:
+The end-to-end tests drive the real tools: they scan from SANE's virtual `test` device through `scanimage` (flatbed, a feeder stack that runs empty, cancelling) and turn the pages into PDFs, searchable with `ocrmypdf`. They need those tools plus the German Tesseract data, and SANE's test backend switched on:
 
 ```bash
 d=$(mktemp -d); echo test > "$d/dll.conf"
@@ -215,31 +253,34 @@ src/
   i18n.rs          # English/German texts: t("English", "Deutsch")
   config.rs        # TOML config, profiles
   error.rs         # ScanError / PdfError / ConfigError
-  pdf.rs           # img2pdf + ocrmypdf, Paperless, tool check
+  pdf.rs           # PDF writer, ocrmypdf, Paperless, tool check
   update.rs        # stable/nightly updates from GitHub releases
   e2e_tests.rs     # end-to-end tests against the SANE test device
   scanner/
     backend.rs     # ScannerBackend trait, Device, ScanRequest, CancelToken
     options.rs     # scanimage -A parser + heuristics
     devices.rs     # device list parser
-    scanimage.rs   # scanimage subprocess backend (--batch, cancel, errors)
+    scanimage.rs   # SANE backend: scanimage subprocess (--batch, cancel, errors)
+    wia.rs, wia.ps1  # Windows backend: WIA through PowerShell
     scan.rs        # scan thread, page loading
     interleave.rs  # two-pass duplex interleaving
     blank.rs       # blank page heuristic
   ui/              # egui/eframe GUI, theme, drawn icons
 tests/fixtures/    # real scanimage -A outputs from several backends
 linux/             # install.sh, the menu entry, package.sh (packs the release download)
+windows/           # Inno Setup installer script
+macos/             # Info.plist, package.sh (Papercrab.app, .dmg)
 .github/           # tests and release workflows, nightly version script, issue/PR templates
 ```
 
-Scanner access sits behind the `scanner::backend::ScannerBackend` trait, so the `scanimage` subprocess backend can later be replaced by libsane over FFI without touching the GUI.
+Scanner access sits behind the `scanner::backend::ScannerBackend` trait: SANE's `scanimage` on Linux and macOS, WIA on Windows, with the same GUI on top.
 
 ## Notes
 
 - **Blank pages** are found with a simple heuristic: it counts dark "ink" pixels inside a 5 % margin. If it misjudges your paper, the thresholds live in [`src/scanner/blank.rs`](src/scanner/blank.rs).
 - **Stop scan** ends `scanimage` with SIGTERM so the device cancels and ejects the sheet; it is only killed if it is still running after 5 s.
 - **Tested hardware:** feeder stacks, "feeder empty" and cancelling are tested against SANE's virtual test device and option parsing against real devices' output, but not yet with paper on every scanner. Reports from your device are welcome.
-- **Only the `scanimage` backend exists today**; libsane over FFI is planned behind the same trait.
+- **Windows scanning (WIA)** is tested against WIA itself and the parsing in CI, but not yet with paper in a scanner. Reports from your device are welcome.
 
 ## Contributing
 
@@ -252,6 +293,7 @@ Papercrab is licensed under [GPL-3.0](LICENSE).
 ## Acknowledgements
 
 - [SANE](http://www.sane-project.org/) and [sane-airscan](https://github.com/alexpevzner/sane-airscan) for talking to the scanners.
-- [img2pdf](https://gitlab.mister-muffin.de/josch/img2pdf) and [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) with [Tesseract](https://github.com/tesseract-ocr/tesseract) for the PDFs.
+- [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) with [Tesseract](https://github.com/tesseract-ocr/tesseract) for searchable PDFs.
+- Windows Image Acquisition for scanning on Windows.
 - [egui](https://github.com/emilk/egui) for the interface.
 - Font: Noto Sans (SIL Open Font License, see [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)).

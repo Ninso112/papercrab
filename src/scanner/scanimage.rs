@@ -371,7 +371,8 @@ mod tests {
             .any(|pair| pair == ["--x-resolution", "300"]));
         assert!(args.windows(2).any(|pair| pair == ["--brightness", "10"]));
         assert!(args.windows(2).any(|pair| pair == ["-l", "5"]));
-        assert!(args.contains(&"--batch=/tmp/papercrab-test/page_%d.pnm".to_string()));
+        let pattern = PathBuf::from("/tmp/papercrab-test").join("page_%d.pnm");
+        assert!(args.contains(&format!("--batch={}", pattern.display())));
     }
 
     #[test]
