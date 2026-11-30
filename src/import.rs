@@ -22,7 +22,12 @@ pub fn load(paths: &[PathBuf], dpi: u32) -> (Vec<ScannedPage>, Vec<String>) {
     let mut failed = Vec::new();
     let mut add = |image: image::DynamicImage| {
         let ink = ink_fraction(&image);
-        pages.push(ScannedPage { image, ink, dpi });
+        pages.push(ScannedPage {
+            image,
+            ink,
+            dpi,
+            issues: Vec::new(),
+        });
     };
     for path in paths {
         let name = path

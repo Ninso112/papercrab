@@ -16,6 +16,8 @@ pub struct ScannedPage {
     pub image: DynamicImage,
     /// Share of dark pixels (`blank::ink_fraction`), for the blank page check.
     pub ink: f64,
+    /// What looks wrong with the page (`quality::check`).
+    pub issues: Vec<crate::quality::Issue>,
     /// Scanauflösung (für die richtige Seitengröße im PDF).
     pub dpi: u32,
 }
@@ -67,8 +69,22 @@ pub fn spawn_scan(
                         Ok(image) => {
                             let image = tidy.apply(image);
                             let ink = ink_fraction(&image);
+                            let blank = crate::scanner::blank::is_blank(
+                                ink,
+                                crate::scanner::blank::DEFAULT_THRESHOLD_PERCENT,
+                            );
+                            let issues = crate::quality::check(
+                                &image,
+                                request.resolution.unwrap_or(300),
+                                blank,
+                            );
                             let dpi = request.resolution.unwrap_or(300);
-                            pages.push(ScannedPage { image, ink, dpi });
+                            pages.push(ScannedPage {
+                                image,
+                                ink,
+                                dpi,
+                                issues,
+                            });
                         }
                         Err(error) => unreadable.push(format!("{name}: {error}")),
                     }

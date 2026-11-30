@@ -13,6 +13,7 @@ mod import;
 mod notify;
 mod outbox;
 mod pdf;
+mod quality;
 mod scanner;
 mod selection;
 mod session;

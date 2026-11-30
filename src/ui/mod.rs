@@ -135,6 +135,8 @@ struct Page {
     /// Brightness and contrast, -100 to 100; applied for the preview and in the PDF.
     brightness: i32,
     contrast: i32,
+    /// What looked wrong with it when it was scanned (`quality`).
+    issues: Vec<crate::quality::Issue>,
     texture: Option<egui::TextureHandle>,
 }
 
@@ -481,6 +483,7 @@ impl ScanApp {
                 dpi: page.dpi,
                 brightness: page.brightness,
                 contrast: page.contrast,
+                issues: Vec::new(),
                 texture: None,
             })
             .collect();
@@ -1270,10 +1273,26 @@ impl ScanApp {
                     dpi: page.dpi,
                     brightness: 0,
                     contrast: 0,
+                    issues: page.issues,
                     texture: None,
                 }
             })
             .collect();
+        // In a stack from the feeder, a page of another length than the rest.
+        let from_feeder = matches!(kind, PendingScan::Fronts | PendingScan::Backs)
+            && self.source_kind != SourceKind::Flatbed;
+        if from_feeder {
+            let heights: Vec<u32> = new_pages.iter().map(|p| p.image.height()).collect();
+            for (page, odd) in new_pages
+                .iter_mut()
+                .zip(crate::quality::length_outliers(&heights))
+            {
+                if odd {
+                    page.issues.push(crate::quality::Issue::LengthDiffers);
+                }
+            }
+        }
+        let doubtful = new_pages.iter().filter(|p| !p.issues.is_empty()).count();
         if !new_pages.is_empty() {
             self.checkpoint();
         }
@@ -1324,6 +1343,13 @@ impl ScanApp {
                 self.selected_page.get_or_insert(0);
                 self.status = tf!("{} page(s) in the stack.", self.pages.len());
             }
+        }
+        if doubtful > 0 {
+            self.status = format!(
+                "{} {}",
+                self.status,
+                tf!("{} page(s) need a look.", doubtful)
+            );
         }
     }
 
@@ -1380,11 +1406,15 @@ impl ScanApp {
     /// What a screen reader says for a page's thumbnail.
     fn page_name(&self, index: usize) -> String {
         let name = tf!("Page {} of {}", index + 1, self.pages.len());
-        if self.is_blank(&self.pages[index]) {
+        let mut name = if self.is_blank(&self.pages[index]) {
             format!("{name}, {}", t("blank"))
         } else {
             name
+        };
+        for issue in &self.pages[index].issues {
+            name = format!("{name}, {}", issue.describe());
         }
+        name
     }
 
     fn page_ids(&self) -> Vec<u64> {
@@ -3322,6 +3352,12 @@ impl ScanApp {
                                 .color(MUTED),
                             )
                             .on_hover_text(t("Scroll over the page to zoom in, drag to move it, double-click for the whole page."));
+                            for issue in &self.pages[index].issues {
+                                ui.horizontal(|ui| {
+                                    icons::show(ui, Icon::Warning, 12.0, YELLOW);
+                                    ui.label(RichText::new(issue.describe()).size(10.5).color(YELLOW));
+                                });
+                            }
                         }
                     } else {
                         empty_preview(ui);
@@ -3429,6 +3465,7 @@ impl ScanApp {
                     id,
                     ink: crate::scanner::blank::ink_fraction(&image),
                     image: Arc::new(image),
+                    issues: Vec::new(),
                     texture: None,
                     ..page.clone()
                 }
@@ -3686,15 +3723,20 @@ impl ScanApp {
                                             .fit_to_exact_size(Vec2::new(68.0, 88.0))
                                             .corner_radius(CornerRadius::same(3)),
                                     );
-                                    ui.label(
-                                        RichText::new(if self.is_blank(&self.pages[index]) {
-                                            tf!("{} · blank", index + 1)
-                                        } else {
-                                            (index + 1).to_string()
-                                        })
-                                        .size(10.0)
-                                        .color(if selected { ACCENT } else { MUTED }),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(if self.is_blank(&self.pages[index]) {
+                                                tf!("{} · blank", index + 1)
+                                            } else {
+                                                (index + 1).to_string()
+                                            })
+                                            .size(10.0)
+                                            .color(if selected { ACCENT } else { MUTED }),
+                                        );
+                                        if !self.pages[index].issues.is_empty() {
+                                            icons::show(ui, Icon::Warning, 11.0, YELLOW);
+                                        }
+                                    });
                                 });
                             });
                             if let Some(from) = dropped {
@@ -3833,6 +3875,19 @@ impl ScanApp {
                                                                             MUTED
                                                                         }),
                                                                     );
+                                                                    if let Some(issue) = self.pages
+                                                                        [index]
+                                                                        .issues
+                                                                        .first()
+                                                                    {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                issue.describe(),
+                                                                            )
+                                                                            .size(9.5)
+                                                                            .color(YELLOW),
+                                                                        );
+                                                                    }
                                                                     if self.is_blank(
                                                                         &self.pages[index],
                                                                     ) {
@@ -5021,6 +5076,7 @@ mod accessibility {
             )),
             ink: 0.1,
             dpi: 100,
+            issues: vec![crate::quality::Issue::Blurry],
         };
         app.on_scan_finished(PendingScan::None, vec![page(30), page(250)]);
         app.archive
