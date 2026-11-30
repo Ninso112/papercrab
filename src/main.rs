@@ -14,6 +14,7 @@ mod scanner;
 mod selection;
 mod ui;
 mod update;
+mod zoom;
 
 #[cfg(test)]
 mod e2e_tests;

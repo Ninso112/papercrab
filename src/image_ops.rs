@@ -206,6 +206,138 @@ pub fn crop_to(image: &DynamicImage, frame: [f32; 4]) -> Option<DynamicImage> {
     (width >= 16 && height >= 16).then(|| image.crop_imm(x, y, width, height))
 }
 
+/// Items lying apart on the scanner's glass (receipts, cards, photos), each as
+/// `[x, y, width, height]` in the page's pixels, top to bottom and left to right. A page with
+/// one item, or none, gives one frame or none.
+///
+/// The page is looked at one pixel per millimetre and cut along empty bands at least
+/// `ITEM_GAP_MM` wide, across and down in turn (an XY cut), until nothing more comes apart.
+pub fn items_on_glass(image: &DynamicImage, dpi: u32) -> Vec<[u32; 4]> {
+    /// Items have to lie at least this far apart, or they count as one.
+    const ITEM_GAP_MM: usize = 10;
+    /// Smaller than this on a side is dust, not an item.
+    const MIN_ITEM_MM: usize = 15;
+    /// Room kept around an item.
+    const MARGIN_MM: f32 = 3.0;
+
+    let (w, h) = image.dimensions();
+    let per_mm = dpi.max(1) as f32 / 25.4;
+    let (sw, sh) = (
+        ((w as f32 / per_mm).round() as u32).max(1),
+        ((h as f32 / per_mm).round() as u32).max(1),
+    );
+    let small = image
+        .resize_exact(sw, sh, image::imageops::FilterType::Triangle)
+        .to_luma8();
+    // The glass's background is the most common brightness: the lid, white or black.
+    let mut histogram = [0u32; 256];
+    for p in small.pixels() {
+        histogram[p.0[0] as usize] += 1;
+    }
+    let background = (0..256).max_by_key(|&v| histogram[v]).unwrap_or(255) as i32;
+    let content: Vec<bool> = small
+        .pixels()
+        .map(|p| (p.0[0] as i32 - background).abs() > 28)
+        .collect();
+    let at = |x: usize, y: usize| content[y * sw as usize + x];
+
+    // The runs of rows (or columns) of a region that have content, split at empty bands.
+    let runs = |x0: usize, y0: usize, x1: usize, y1: usize, rows: bool| -> Vec<(usize, usize)> {
+        let (len, across) = if rows {
+            (y1 - y0, x1 - x0)
+        } else {
+            (x1 - x0, y1 - y0)
+        };
+        // A stray dark pixel or two don't make a line of content.
+        let needed = (across / 250).max(1);
+        let filled: Vec<bool> = (0..len)
+            .map(|i| {
+                let count = (0..across)
+                    .filter(|&j| {
+                        if rows {
+                            at(x0 + j, y0 + i)
+                        } else {
+                            at(x0 + i, y0 + j)
+                        }
+                    })
+                    .count();
+                count > needed
+            })
+            .collect();
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < len {
+            if !filled[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut end = i + 1;
+            let mut gap = 0;
+            let mut j = i + 1;
+            while j < len && gap < ITEM_GAP_MM {
+                if filled[j] {
+                    end = j + 1;
+                    gap = 0;
+                } else {
+                    gap += 1;
+                }
+                j += 1;
+            }
+            out.push((start, end));
+            i = j;
+        }
+        out
+    };
+
+    let mut found: Vec<[usize; 4]> = Vec::new();
+    // (region, cut along rows next?, tries without a cut)
+    let mut todo = vec![([0usize, 0, sw as usize, sh as usize], true, 0u8)];
+    while let Some(([x0, y0, x1, y1], rows, idle)) = todo.pop() {
+        let parts = runs(x0, y0, x1, y1, rows);
+        match parts.len() {
+            0 => {}
+            // Nothing to cut this way: try the other, and stop when neither cuts.
+            1 => {
+                let (a, b) = parts[0];
+                let region = if rows {
+                    [x0, y0 + a, x1, y0 + b]
+                } else {
+                    [x0 + a, y0, x0 + b, y1]
+                };
+                if idle >= 1 {
+                    found.push(region);
+                } else {
+                    todo.push((region, !rows, idle + 1));
+                }
+            }
+            _ => {
+                for (a, b) in parts {
+                    let region = if rows {
+                        [x0, y0 + a, x1, y0 + b]
+                    } else {
+                        [x0 + a, y0, x0 + b, y1]
+                    };
+                    todo.push((region, !rows, 0));
+                }
+            }
+        }
+    }
+    found.retain(|r| r[2] - r[0] >= MIN_ITEM_MM && r[3] - r[1] >= MIN_ITEM_MM);
+    found.sort_by_key(|r| (r[1] / (ITEM_GAP_MM * 2), r[0]));
+    found
+        .into_iter()
+        .map(|[x0, y0, x1, y1]| {
+            // Back to the page's pixels, with a little room around.
+            let left = ((x0 as f32 - MARGIN_MM) * per_mm).max(0.0) as u32;
+            let top = ((y0 as f32 - MARGIN_MM) * per_mm).max(0.0) as u32;
+            let right = (((x1 as f32 + MARGIN_MM) * per_mm) as u32).min(w);
+            let bottom = (((y1 as f32 + MARGIN_MM) * per_mm) as u32).min(h);
+            [left, top, right - left, bottom - top]
+        })
+        .collect()
+}
+
 /// Brightness and contrast, each from -100 to 100; 0 leaves the page as scanned.
 pub fn adjust(image: &DynamicImage, brightness: i32, contrast: i32) -> DynamicImage {
     let mut out = image.clone();
@@ -320,6 +452,53 @@ mod tests {
         );
         // A click without a drag is no frame.
         assert!(crop_to(&page, [0.5, 0.5, 0.51, 0.51]).is_none());
+    }
+
+    /// A sheet of paper slightly darker than the lid, with lines of text, at (x, y) in mm.
+    fn put_receipt(img: &mut GrayImage, x: u32, y: u32, w: u32, h: u32, per_mm: u32) {
+        for py in y * per_mm..(y + h) * per_mm {
+            for px in x * per_mm..(x + w) * per_mm {
+                let mm_y = (py / per_mm) - y;
+                let text = mm_y % 6 == 2 && px > (x + 4) * per_mm && px < (x + w - 4) * per_mm;
+                img.put_pixel(px, py, Luma([if text { 40 } else { 215 }]));
+            }
+        }
+    }
+
+    #[test]
+    fn items_on_the_glass_are_told_apart() {
+        // 4 px per mm is about 100 dpi; the lid is white.
+        let (per_mm, dpi) = (4, 102);
+        let mut glass = GrayImage::from_pixel(210 * per_mm, 297 * per_mm, Luma([250]));
+        put_receipt(&mut glass, 15, 20, 70, 110, per_mm); // top left
+        put_receipt(&mut glass, 115, 30, 60, 60, per_mm); // top right
+        put_receipt(&mut glass, 40, 170, 120, 80, per_mm); // below, across
+        let items = items_on_glass(&DynamicImage::ImageLuma8(glass), dpi);
+        assert_eq!(items.len(), 3, "{items:?}");
+        // In reading order, each a little larger than its receipt and close to where it lies.
+        let mm = |v: u32| (v as f32 / per_mm as f32).round() as i32;
+        for (item, (x, y, w, h)) in
+            items
+                .iter()
+                .zip([(15, 20, 70, 110), (115, 30, 60, 60), (40, 170, 120, 80)])
+        {
+            assert!((mm(item[0]) - (x - 3)).abs() <= 2, "{item:?}");
+            assert!((mm(item[1]) - (y - 3)).abs() <= 2, "{item:?}");
+            assert!((mm(item[2]) - (w + 6)).abs() <= 3, "{item:?}");
+            assert!((mm(item[3]) - (h + 6)).abs() <= 3, "{item:?}");
+        }
+
+        // A normal page of text is one item; an empty glass none. A black lid works too.
+        assert_eq!(items_on_glass(&text_page(), 72).len(), 1);
+        let empty = DynamicImage::ImageLuma8(GrayImage::from_pixel(400, 500, Luma([250])));
+        assert!(items_on_glass(&empty, 100).is_empty());
+        let mut dark = GrayImage::from_pixel(210 * per_mm, 150 * per_mm, Luma([8]));
+        put_receipt(&mut dark, 20, 20, 60, 90, per_mm);
+        put_receipt(&mut dark, 120, 30, 60, 90, per_mm);
+        assert_eq!(
+            items_on_glass(&DynamicImage::ImageLuma8(dark), dpi).len(),
+            2
+        );
     }
 
     #[test]

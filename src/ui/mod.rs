@@ -195,6 +195,13 @@ pub struct ScanApp {
     crop: Option<(u64, Option<[f32; 4]>)>,
     /// Watching the selected scanner's buttons, and whose they are (the device's name).
     button_watch: Option<(String, crate::scanner::buttons::Watch)>,
+    /// How far the preview is zoomed in, and for which page (its id): another page starts
+    /// at the whole page again.
+    zoom: crate::zoom::View,
+    zoom_page: Option<u64>,
+    /// The page at full size, loaded when the preview is zoomed in: what it was made from
+    /// (page id, the image, brightness, contrast) and the texture.
+    zoom_texture: Option<(u64, usize, i32, i32, egui::TextureHandle)>,
     /// The document's title, keywords and password, for the next PDF (Details window).
     doc_title: String,
     doc_keywords: String,
@@ -284,6 +291,9 @@ impl ScanApp {
             adjusting: false,
             quick: false,
             crop: None,
+            zoom: Default::default(),
+            zoom_page: None,
+            zoom_texture: None,
             doc_title: String::new(),
             doc_keywords: String::new(),
             doc_password: String::new(),
@@ -2435,22 +2445,50 @@ impl ScanApp {
                             } else {
                                 size.y = size.x / aspect;
                             }
+                            // Another page, or cropping (its frame is in fractions of the whole
+                            // page): back to the whole page.
+                            let id = self.pages[index].id;
+                            if self.zoom_page != Some(id) || self.crop.is_some() {
+                                self.zoom = Default::default();
+                                self.zoom_page = Some(id);
+                            }
+                            let texture = if self.zoom.zoom > 1.5 {
+                                self.full_texture(ui.ctx(), index)
+                            } else {
+                                self.zoom_texture = None;
+                                texture
+                            };
+                            let [left, top, right, bottom] = self.zoom.shown();
                             let shown = ui
                                 .vertical_centered(|ui| {
                                     ui.add(
                                         egui::Image::new(&texture)
+                                            .uv(egui::Rect::from_min_max(
+                                                egui::pos2(left, top),
+                                                egui::pos2(right, bottom),
+                                            ))
                                             .fit_to_exact_size(size)
                                             .corner_radius(CornerRadius::same(4)),
                                     )
                                 })
                                 .inner
                                 .rect;
-                            self.crop_frame_ui(ui, index, shown);
+                            if self.crop.is_some() {
+                                self.crop_frame_ui(ui, index, shown);
+                            } else {
+                                self.zoom_ui(ui, shown);
+                            }
+                            let page = tf!("Page {} of {}", index + 1, self.pages.len());
                             ui.label(
-                                RichText::new(tf!("Page {} of {}", index + 1, self.pages.len()))
-                                    .size(10.5)
-                                    .color(MUTED),
-                            );
+                                RichText::new(if self.zoom.is_zoomed() {
+                                    format!("{page} · {} %", (self.zoom.zoom * 100.0).round())
+                                } else {
+                                    page
+                                })
+                                .size(10.5)
+                                .color(MUTED),
+                            )
+                            .on_hover_text(t("Scroll over the page to zoom in, drag to move it, double-click for the whole page."));
                         }
                     } else {
                         empty_preview(ui);
@@ -2469,6 +2507,101 @@ impl ScanApp {
             ui.add_space(10.0);
             self.filmstrip_ui(ui, filmstrip_height);
         });
+    }
+
+    /// The selected page at full size, for the zoomed-in preview (the usual texture is a small
+    /// copy). Made once per page and look, and as large as the graphics card takes.
+    fn full_texture(&mut self, ctx: &egui::Context, index: usize) -> egui::TextureHandle {
+        let page = &self.pages[index];
+        let key = (
+            page.id,
+            Arc::as_ptr(&page.image) as usize,
+            page.brightness,
+            page.contrast,
+        );
+        if let Some((id, image, brightness, contrast, texture)) = &self.zoom_texture {
+            if (*id, *image, *brightness, *contrast) == key {
+                return texture.clone();
+            }
+        }
+        let limit = ctx.input(|i| i.max_texture_side).min(8192) as u32;
+        let adjusted = crate::image_ops::adjust(&page.image, page.brightness, page.contrast);
+        let fitted = if adjusted.width().max(adjusted.height()) > limit {
+            adjusted.thumbnail(limit, limit)
+        } else {
+            adjusted
+        };
+        let rgba = fitted.to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        );
+        let texture = ctx.load_texture("scan-page-full", color, egui::TextureOptions::LINEAR);
+        self.zoom_texture = Some((key.0, key.1, key.2, key.3, texture.clone()));
+        texture
+    }
+
+    /// Zooming the preview at `shown`: the wheel (or a pinch) zooms where the pointer is, a
+    /// drag moves the page, a double click shows the whole page again.
+    fn zoom_ui(&mut self, ui: &mut egui::Ui, shown: egui::Rect) {
+        let response = ui.interact(shown, Id::unique("preview-zoom"), Sense::click_and_drag());
+        if response.double_clicked() {
+            self.zoom = Default::default();
+            return;
+        }
+        if let Some(pointer) = response.hover_pos() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = (scroll * 0.004).exp() * pinch;
+            if factor != 1.0 {
+                let at = [
+                    ((pointer.x - shown.left()) / shown.width()).clamp(0.0, 1.0),
+                    ((pointer.y - shown.top()) / shown.height()).clamp(0.0, 1.0),
+                ];
+                self.zoom = self.zoom.zoomed(factor, at);
+            }
+        }
+        if self.zoom.is_zoomed() {
+            let by = response.drag_delta();
+            if by != Vec2::ZERO {
+                self.zoom = self
+                    .zoom
+                    .dragged([by.x / shown.width(), by.y / shown.height()]);
+            }
+            response.on_hover_cursor(egui::CursorIcon::Grab);
+        }
+    }
+
+    /// Splits the selected page into the items lying apart on it (receipts, cards), one page
+    /// each, in its place.
+    fn split_selected(&mut self) {
+        let Some(index) = self.selected_page.filter(|&i| i < self.pages.len()) else {
+            return;
+        };
+        let page = self.pages[index].clone();
+        let items = crate::image_ops::items_on_glass(&page.image, page.dpi);
+        if items.len() < 2 {
+            self.status = t("Only one item found on this page.").into();
+            return;
+        }
+        self.checkpoint();
+        let parts: Vec<Page> = items
+            .iter()
+            .map(|&[x, y, w, h]| {
+                let image = page.image.crop_imm(x, y, w, h);
+                let id = self.next_page_id;
+                self.next_page_id += 1;
+                Page {
+                    id,
+                    ink: crate::scanner::blank::ink_fraction(&image),
+                    image: Arc::new(image),
+                    texture: None,
+                    ..page.clone()
+                }
+            })
+            .collect();
+        self.status = tf!("Split into {} pages.", parts.len());
+        self.marked.clear();
+        self.pages.splice(index..=index, parts);
     }
 
     /// While cropping: lets a frame be dragged over the page shown at `shown` and draws it.
@@ -2609,6 +2742,13 @@ impl ScanApp {
             .clicked()
         {
             self.straighten_selected();
+        }
+        if ui
+            .add(egui::Button::new(small(t("Split"))))
+            .on_hover_text(t("Several receipts or cards scanned at once become one page each. They have to lie at least a centimetre apart."))
+            .clicked()
+        {
+            self.split_selected();
         }
         if ui
             .add_enabled(self.text_job.is_none(), egui::Button::new(small(t("Text"))))
