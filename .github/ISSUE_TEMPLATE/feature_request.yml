@@ -1,0 +1,16 @@
+name: Feature request
+description: An idea for Papercrab.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you'd like to do
+      description: What you're trying to get done, and what's in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: Your idea, if you have one. Rough is fine.

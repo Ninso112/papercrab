@@ -1,0 +1,43 @@
+name: Bug report
+description: Something doesn't work, or a scanner isn't recognized properly.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Papercrab version
+      description: Settings → Updates, or `papercrab --version`.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Arch Linux, Hyprland (Wayland)
+    validations:
+      required: true
+  - type: input
+    id: scanner
+    attributes:
+      label: Scanner
+      description: Vendor, model and how it's connected, if it's about scanning.
+      placeholder: Brother DCP-L2550DN over USB (brother4)
+  - type: textarea
+    id: scanimage
+    attributes:
+      label: scanimage output
+      description: If it's about scanning, the output of `scanimage -L` and `scanimage -d <device> -A`. Papercrab reads exactly this.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, error messages, what you already tried.
