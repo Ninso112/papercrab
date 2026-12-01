@@ -157,6 +157,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
     strategy:
+      # One after the other: with two at once, GitHub often gives only one a macOS runner.
+      max-parallel: 1
       matrix:
         arch: [aarch64, x86_64]
     # Apple silicon; the Intel build is cross-compiled on it.
